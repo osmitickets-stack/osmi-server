@@ -31,6 +31,16 @@ Resources:
                 Condition:
                   StringEquals:
                     'ses:FromAddress': boletos@myosmi.com
+        - PolicyName: osmi-transactional-email-metrics
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'cloudwatch:namespace': OSMI/TransactionalEmail
 
   EmailWorkerInstanceProfile:
     Type: AWS::IAM::InstanceProfile

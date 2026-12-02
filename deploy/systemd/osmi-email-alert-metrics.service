@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish OSMI transactional email health metrics
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/bin/env python3 /opt/osmi/deploy/email_alert_metrics.py
+Environment=AWS_EC2_METADATA_V1_DISABLED=true
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+TimeoutStartSec=45s

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check OSMI transactional email health every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+Unit=osmi-email-alert-metrics.service
+
+[Install]
+WantedBy=timers.target
