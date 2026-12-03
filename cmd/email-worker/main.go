@@ -100,7 +100,7 @@ func dispatchLoop(ctx context.Context, outbox *email.TicketEmailOutbox, dispatch
 	defer ticker.Stop()
 	for {
 		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		maintenanceErr := outbox.ExhaustExpiredFinalLeases(runCtx)
+		maintenanceErr := outbox.HoldExpiredLeases(runCtx)
 		if maintenanceErr != nil {
 			log.Printf("ticket email lease maintenance failed: %T", maintenanceErr)
 		}

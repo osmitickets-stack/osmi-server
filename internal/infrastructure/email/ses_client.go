@@ -154,15 +154,15 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	attemptID uuid.UUID,
 ) (string, error) {
 	if err := s.validateConfig(); err != nil {
-		return "", err
+		return "", sendFailure(SendRetrySafe, "email_configuration_unavailable")
 	}
 	if attemptID != uuid.Nil && strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET")) == "" {
-		return "", fmt.Errorf("SES_CONFIGURATION_SET is required for tracked ticket email")
+		return "", sendFailure(SendRetrySafe, "email_configuration_unavailable")
 	}
 
 	toEmail = strings.TrimSpace(toEmail)
 	if toEmail == "" {
-		return "", fmt.Errorf("recipient email is required")
+		return "", sendFailure(SendDefinitive, "invalid_order_data")
 	}
 
 	if strings.TrimSpace(customerName) == "" {
@@ -170,11 +170,11 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	}
 
 	if strings.TrimSpace(orderID) == "" {
-		return "", fmt.Errorf("order ID is required")
+		return "", sendFailure(SendDefinitive, "invalid_order_data")
 	}
 
 	if len(tickets) == 0 {
-		return "", fmt.Errorf("cannot send ticket email without tickets")
+		return "", sendFailure(SendDefinitive, "invalid_order_data")
 	}
 
 	templateItems := make([]ticketTemplateItem, 0, len(tickets))
@@ -195,23 +195,16 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 
 	for i, ticket := range tickets {
 		if strings.TrimSpace(ticket.TicketCode) == "" {
-			return "", fmt.Errorf("ticket %d has empty code", i+1)
+			return "", sendFailure(SendDefinitive, "invalid_order_data")
 		}
 
 		if strings.TrimSpace(ticket.QRBase64) == "" {
-			return "", fmt.Errorf(
-				"ticket %s has empty QR data",
-				ticket.TicketCode,
-			)
+			return "", sendFailure(SendDefinitive, "invalid_order_data")
 		}
 
 		qrPNG, err := base64.StdEncoding.DecodeString(ticket.QRBase64)
 		if err != nil {
-			return "", fmt.Errorf(
-				"failed to decode QR for ticket %s: %w",
-				ticket.TicketCode,
-				err,
-			)
+			return "", sendFailure(SendDefinitive, "invalid_order_data")
 		}
 
 		cid := fmt.Sprintf("ticket-qr-%d", i+1)
@@ -252,13 +245,13 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 
 	tmpl, err := template.New("ticket-email").Parse(ticketEmailHTML)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse email template: %w", err)
+		return "", sendFailure(SendDefinitive, "email_render_failed")
 	}
 
 	var body bytes.Buffer
 
 	if err := tmpl.Execute(&body, data); err != nil {
-		return "", fmt.Errorf("failed to render email template: %w", err)
+		return "", sendFailure(SendDefinitive, "email_render_failed")
 	}
 
 	var plain strings.Builder
@@ -272,7 +265,7 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	if s.api != nil {
 		var raw bytes.Buffer
 		if _, err := m.WriteTo(&raw); err != nil {
-			return "", fmt.Errorf("failed to encode ticket email: %w", err)
+			return "", sendFailure(SendDefinitive, "email_render_failed")
 		}
 		input := &sesv2.SendEmailInput{
 			FromEmailAddress:     aws.String(s.from),
@@ -290,10 +283,10 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 		defer cancel()
 		result, err := s.api.SendEmail(ctx, input)
 		if err != nil {
-			return "", fmt.Errorf("SES API send failed: %T", err)
+			return "", classifySendFailure(err)
 		}
 		if result == nil || strings.TrimSpace(aws.ToString(result.MessageId)) == "" {
-			return "", fmt.Errorf("SES API send returned no message ID")
+			return "", sendFailure(SendAcceptanceUnknown, "ses_outcome_unknown")
 		}
 		return aws.ToString(result.MessageId), nil
 	}

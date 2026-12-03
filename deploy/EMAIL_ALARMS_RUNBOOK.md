@@ -19,7 +19,7 @@ The host monitor publishes three numeric metrics every minute in
 | --- | --- | --- |
 | `PipelineHealthy` | 1 only when Docker reports the Worker healthy and the Outbox database query succeeds; otherwise 0 | 2 of 3 one-minute periods below 1; missing data breaches |
 | `TransportFailures10m` | SES transport failures recorded in the last ten minutes | 2 of 2 one-minute periods at or above 1 |
-| `UndeliveredJobs` | Outbox jobs in `exhausted` or `rejected` state | 1 one-minute period at or above 1 |
+| `UndeliveredJobs` | Outbox jobs in `exhausted`, `rejected` or `acceptance_unknown` state | 1 one-minute period at or above 1 |
 
 The monitor reads aggregate counts only. It never reads recipient addresses,
 ticket contents, QR data or SES message IDs. The PostgreSQL statement is
