@@ -46,6 +46,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: osmitickets-stack/osmi-db
+          # Pin the reviewed migration commit, now integrated in osmi-db main.
           ref: 0badcf42a18e94c9a2a0a9eea8ab8f8a2e011c3d
           path: osmi-db
       - name: Setup Go
