@@ -81,22 +81,37 @@ una liberacion generica ni un reenvio automatico de estados inciertos.
 
 ## Despliegue futuro y reversion (requiere otra autorizacion)
 
-1. Integrar PR #13 y PR de migracion 16. Revisar backup de PostgreSQL ya
-   existente, hashes, CI y conteos de estados; no repetir compras ni pruebas
-   de reputacion. Verificar stack, IAM, Worker y alarma estables.
-2. Aplicar migracion 16 una vez. Verificar constraints, indices y tabla de
+1. Integrar PR #13, PR de migracion 16 y PR del Worker en ese orden, con CI
+   verde y sin cambios ajenos. La fusion en `main` publica una imagen de GHCR
+   por SHA; el despliegue EC2 es manual y requiere otra autorizacion.
+   Registrar digest e ID del Worker actual, IDs de los demas contenedores,
+   hashes del monitor y de la plantilla, version limpia de migraciones,
+   conteos por estado y configuracion de las siete alarmas. No repetir
+   compras ni pruebas de reputacion.
+2. Antes de modificar `osmidb`, obtener una copia logica **actual** con
+   `pg_dump -Fc` hacia un destino privado elegido y comprobado por el
+   operador; no inventar una ruta ni sobrescribir respaldos previos.
+   Verificar salida, tamano, SHA-256, listado con `pg_restore --list` y
+   restauracion en PostgreSQL 18 aislado. Confirmar ademas snapshot cifrado
+   y privado del volumen que contiene `/opt/osmi/postgres`; un archivo
+   guardado solo en ese volumen no protege contra su perdida. Si falta
+   capacidad, destino o verificacion, detener el despliegue.
+3. Aplicar migracion 16 una vez desde imagen de migracion fijada por digest,
+   solo si `schema_migrations` muestra version 15 limpia. Verificar version
+   16 limpia, constraints, indices y tabla de
    auditoria. Mantener sus datos y la migracion si se revierte el Worker.
-3. **Antes de activar el nuevo Worker**, actualizar el monitor de EC2 para
+4. **Antes de activar el nuevo Worker**, actualizar el monitor de EC2 para
    contar `acceptance_unknown` y comprobar `UndeliveredJobs` en una base
-   aislada. Actualizar la descripcion de la alarma mediante change set de
-   CloudFormation; aceptar solo el cambio previsto.
-4. Fijar la imagen del nuevo Worker por digest. Preflight de jobs `sending`:
+   aislada. Conservar copia y hash del script anterior. Para corregir la
+   descripcion de la alarma, revisar un change set de CloudFormation que
+   cambie solo `AlarmDescription`; no tocar SNS, SQS, IAM ni umbrales.
+5. Fijar la imagen del nuevo Worker por digest. Preflight de jobs `sending`:
    el Worker anterior puede reclamar leases vencidas; evitar solapamiento.
    Sustituir solo `osmi-email-worker` y verificar salud, una sola instancia,
    tick del timer, flujo de metricas y estados de jobs. No reiniciar Server
    ni otros contenedores. Mantener imagen anterior y comandos de rollback
    preparados. No ejecutar una compra o envio de prueba en produccion.
-5. Si falla el despliegue, detener el nuevo Worker y restaurar su imagen
+6. Si falla el despliegue, detener el nuevo Worker y restaurar su imagen
    anterior **solo despues** de comprobar que no hay jobs `preparing`,
    `sending` o `acceptance_unknown` y que no quedan llamadas SES en vuelo. El Worker
    anterior reintentaria una lease `sending` vencida y puede duplicar correo.
