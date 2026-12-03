@@ -282,7 +282,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: osmi-email-undelivered-jobs
-      AlarmDescription: At least one ticket email job is exhausted or rejected.
+      AlarmDescription: At least one ticket email job is exhausted, rejected or has uncertain SES acceptance.
       Namespace: OSMI/TransactionalEmail
       MetricName: UndeliveredJobs
       Dimensions:

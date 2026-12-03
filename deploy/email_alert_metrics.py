@@ -16,7 +16,7 @@ DIMENSIONS = [{"Name": "Service", "Value": "email-worker"}]
 COUNTS_SQL = (
     "SELECT "
     "(SELECT count(*) FROM notifications.ticket_email_jobs "
-    "WHERE status IN ('exhausted','rejected')) , "
+    "WHERE status IN ('exhausted','rejected','acceptance_unknown')) , "
     "(SELECT count(*) FROM notifications.ticket_email_attempts "
     "WHERE status='transport_failed' AND created_at >= now()-interval '10 minutes')"
 )

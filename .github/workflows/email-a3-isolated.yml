@@ -60,4 +60,6 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f osmi-db/migrations/000015_ticket_email_manual_recovery.up.sql
           psql -X -v ON_ERROR_STOP=1 -f osmi-db/migrations/000016_email_acceptance_unknown.up.sql
       - name: Test A3 with race detector
-        run: go test ./internal/infrastructure/email ./cmd/email-worker -race -count=1
+        run: go test ./internal/infrastructure/email ./cmd/email-worker ./cmd/email-dlq-recover -race -count=1
+      - name: Test alarm monitor
+        run: python3 -m unittest discover -s deploy/tests -p 'test_email_alert_metrics.py'

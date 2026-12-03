@@ -27,6 +27,7 @@ class EmailAlertMetricsTests(unittest.TestCase):
         self.assertEqual(len(commands), 2)
         self.assertIn("PGOPTIONS=-c statement_timeout=3000", commands[1])
         self.assertIn("'rejected'", commands[1][-1])
+        self.assertIn("'acceptance_unknown'", commands[1][-1])
         self.assertNotIn("customer_email", repr(commands))
         self.assertNotIn("qr_code", repr(commands))
 
