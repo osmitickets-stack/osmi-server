@@ -56,6 +56,9 @@ jobs:
       - name: Run unit tests
         run: go test ./... -count=1 -race -coverprofile=coverage.out
 
+      - name: Test email alarm monitor
+        run: python3 -B -m unittest discover -s deploy/tests -p test_email_alert_metrics.py
+
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         with:

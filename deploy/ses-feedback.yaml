@@ -7,6 +7,11 @@ Parameters:
     NoEcho: true
     Description: Monitored mailbox that will confirm the SNS alarm subscription.
     AllowedPattern: '^[^@ ]+@[^@ ]+\.[^@ ]+$'
+  AlarmDeliveryEmail:
+    Type: String
+    NoEcho: true
+    Description: Confirmed operational alarm mailbox.
+    AllowedPattern: '^[^@ ]+@[^@ ]+\.[^@ ]+$'
 
 Resources:
   FeedbackKey:
@@ -156,12 +161,12 @@ Resources:
     Properties:
       TopicName: osmi-transactional-email-alarms
 
-  AlarmSubscription:
+  AlarmSubscriptionV2:
     Type: AWS::SNS::Subscription
     Properties:
       TopicArn: !Ref AlarmTopic
       Protocol: email
-      Endpoint: !Ref OperationsEmail
+      Endpoint: !Ref AlarmDeliveryEmail
 
   BounceRateAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -177,6 +182,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   ComplaintRateAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -192,6 +198,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   QueueAgeAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -210,6 +217,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   DeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -228,6 +236,66 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  EmailPipelineHealthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-email-pipeline-health
+      AlarmDescription: Email Worker health, Outbox database access, or monitoring heartbeat failed.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: PipelineHealthy
+      Dimensions:
+        - Name: Service
+          Value: email-worker
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  EmailTransportFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-email-transport-failures
+      AlarmDescription: At least one SES transport failure was recorded in the last ten minutes.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: TransportFailures10m
+      Dimensions:
+        - Name: Service
+          Value: email-worker
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  EmailUndeliveredJobsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-email-undelivered-jobs
+      AlarmDescription: At least one ticket email job is exhausted or rejected.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: UndeliveredJobs
+      Dimensions:
+        - Name: Service
+          Value: email-worker
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
 Outputs:
   QueueURL:
