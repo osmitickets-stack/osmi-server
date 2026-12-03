@@ -13,6 +13,14 @@ su fuente y debe integrarse antes del cambio A3 de Server.
   eventos `Send` y `Delivery` sin `osmi_attempt_id` valido. No vincularlos a
   compras, no reinyectarlos y no modificar boletos con ellos. Un tercero del
   conteo aproximado inicial no se identifico; su destino no esta demostrado.
+- La cola principal tenia `0` visibles/en vuelo/diferidos, visibilidad de 90 s,
+  retencion de 14 dias y `maxReceiveCount=5` hacia la DLQ. La DLQ mostraba
+  aproximadamente `3` visibles al inicio, `2` en una consulta posterior,
+  visibilidad de 30 s y retencion de 14 dias. Estos conteos son aproximados
+  y no prueban la identidad ni caducidad del tercer mensaje. En AWS Console,
+  seleccionar `us-east-1` > SQS > Queues > cola principal o DLQ > Details y
+  Monitoring para consultar configuracion, conteos y edad; no usar Poll for
+  messages sobre la DLQ productiva.
 - Descarga cada archivo con CloudShell **Actions > Download file** introduciendo
   su ruta completa. Verifica SHA-256 localmente, guarda copias cifradas con
   acceso restringido y conserva los originales. No abras el JSON en una
@@ -76,7 +84,7 @@ una liberacion generica ni un reenvio automatico de estados inciertos.
 1. Integrar PR #13 y PR de migracion 16. Revisar backup de PostgreSQL ya
    existente, hashes, CI y conteos de estados; no repetir compras ni pruebas
    de reputacion. Verificar stack, IAM, Worker y alarma estables.
-2. Aplicar migracion 16 una vez. Verificar constraints, indice y tabla de
+2. Aplicar migracion 16 una vez. Verificar constraints, indices y tabla de
    auditoria. Mantener sus datos y la migracion si se revierte el Worker.
 3. **Antes de activar el nuevo Worker**, actualizar el monitor de EC2 para
    contar `acceptance_unknown` y comprobar `UndeliveredJobs` en una base
