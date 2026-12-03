@@ -140,6 +140,16 @@ func affectedRecipients(event *SESEvent) []string {
 // RecordSESEvent is idempotent for SQS redelivery and never downgrades a
 // delivered or complained message when SES events arrive out of order.
 func (o *TicketEmailOutbox) RecordSESEvent(ctx context.Context, event *SESEvent) error {
+	return o.recordSESEvent(ctx, event, nil)
+}
+
+type recoveryAudit struct {
+	archiveSHA256 string
+	bodySHA256    string
+	approvalRef   string
+}
+
+func (o *TicketEmailOutbox) recordSESEvent(ctx context.Context, event *SESEvent, audit *recoveryAudit) error {
 	if o == nil || o.pool == nil || event == nil {
 		return errors.New("SES event handler is not configured")
 	}
@@ -249,6 +259,17 @@ func (o *TicketEmailOutbox) RecordSESEvent(ctx context.Context, event *SESEvent)
 			if err != nil {
 				return fmt.Errorf("record email suppression: %w", err)
 			}
+		}
+	}
+	if audit != nil {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO notifications.email_dlq_recovery_audit
+			(body_sha256,archive_sha256,attempt_id,event_type,approval_ref)
+			VALUES ($1,$2,$3,$4,$5)
+			ON CONFLICT (body_sha256) DO NOTHING
+		`, audit.bodySHA256, audit.archiveSHA256, event.AttemptID, event.EventType, audit.approvalRef)
+		if err != nil {
+			return fmt.Errorf("record selective SES recovery audit: %w", err)
 		}
 	}
 	return tx.Commit(ctx)

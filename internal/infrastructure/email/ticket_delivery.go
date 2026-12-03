@@ -65,12 +65,29 @@ func (d *TicketEmailDispatcher) ProcessOne(ctx context.Context) (bool, error) {
 		}
 		return true, fmt.Errorf("ticket email job %d suppressed", job.ID)
 	}
+	if err := d.outbox.BeginSend(ctx, job); err != nil {
+		return true, fmt.Errorf("ticket email job %d send gate failed: %w", job.ID, err)
+	}
 	messageID, err := d.sender.SendOrderTicketsEmailWithAttempt(recipient, name, orderUUID, tickets, job.AttemptID)
 	if err != nil {
-		if markErr := d.outbox.MarkFailure(ctx, job, "email_send_failed"); markErr != nil {
-			return true, fmt.Errorf("ticket email job %d retry scheduling failed: %w", job.ID, markErr)
+		failure := classifySendFailure(err)
+		switch failure.Kind {
+		case SendRetrySafe:
+			if markErr := d.outbox.MarkFailure(ctx, job, failure.Code); markErr != nil {
+				return true, fmt.Errorf("ticket email job %d retry scheduling failed: %w", job.ID, markErr)
+			}
+			return true, fmt.Errorf("ticket email job %d scheduled for retry", job.ID)
+		case SendDefinitive:
+			if markErr := d.outbox.MarkRejected(ctx, job, failure.Code); markErr != nil {
+				return true, fmt.Errorf("ticket email job %d rejection recording failed: %w", job.ID, markErr)
+			}
+			return true, fmt.Errorf("ticket email job %d rejected by SES", job.ID)
+		default:
+			if markErr := d.outbox.HoldUncertain(ctx, job, failure.Code); markErr != nil {
+				return true, fmt.Errorf("ticket email job %d uncertain outcome recording failed: %w", job.ID, markErr)
+			}
+			return true, fmt.Errorf("ticket email job %d held for SES reconciliation", job.ID)
 		}
-		return true, fmt.Errorf("ticket email job %d scheduled for retry", job.ID)
 	}
 	if err := d.outbox.MarkAccepted(ctx, job, messageID); err != nil {
 		return true, fmt.Errorf("ticket email job %d acceptance recording failed: %w", job.ID, err)

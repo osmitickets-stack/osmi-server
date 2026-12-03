@@ -82,7 +82,8 @@ func TestSESAPIFailureDoesNotExposeRecipient(t *testing.T) {
 	}
 	api.err = nil
 	_, err = sender.SendOrderTicketsEmailWithAttempt("buyer@example.com", "", uuid.NewString(), items, uuid.New())
-	if err == nil || !strings.Contains(err.Error(), "no message ID") {
-		t.Fatal("missing SES message ID must remain retryable")
+	var failure *SendFailure
+	if err == nil || !errors.As(err, &failure) || failure.Kind != SendAcceptanceUnknown {
+		t.Fatal("missing SES message ID must be held as an uncertain outcome")
 	}
 }

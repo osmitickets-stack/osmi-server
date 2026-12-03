@@ -1,0 +1,63 @@
+name: A3 isolated email recovery
+
+on:
+  pull_request:
+    branches:
+      - main
+      - fix/email-alarm-monitoring-main
+  push:
+    branches:
+      - a3-safe-email-recovery
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-and-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: osmidb_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d osmidb_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: osmidb_test
+      OSMI_ISOLATED_FEEDBACK_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/osmidb_test?sslmode=disable
+      OSMI_ISOLATED_FEEDBACK_PORT: '5432'
+      OSMI_ISOLATED_FEEDBACK_MARKER: osmi-a3-isolated-v1
+    steps:
+      - name: Checkout server
+        uses: actions/checkout@v4
+      - name: Checkout A3 database migrations
+        uses: actions/checkout@v4
+        with:
+          repository: osmitickets-stack/osmi-db
+          ref: a3-safe-email-recovery
+          path: osmi-db
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Prepare disposable PostgreSQL schema
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f internal/infrastructure/email/testdata/a3_base.sql
+          psql -X -v ON_ERROR_STOP=1 -f osmi-db/migrations/000014_ticket_email_outbox.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f osmi-db/migrations/000015_ticket_email_manual_recovery.up.sql
+          psql -X -v ON_ERROR_STOP=1 -f osmi-db/migrations/000016_email_acceptance_unknown.up.sql
+      - name: Test A3 with race detector
+        run: go test ./internal/infrastructure/email ./cmd/email-worker -race -count=1
