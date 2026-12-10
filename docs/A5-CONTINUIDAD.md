@@ -1,0 +1,86 @@
+# OSMI Tickets — continuidad de A5.1
+
+**Corte:** 9 de diciembre de 2026 (México). **Estado:** trabajo en progreso, sin despliegue de A5. **Leer primero** este documento y [`a5-checklist.md`](a5-checklist.md). La lista maestra original conserva las siete etapas y los identificadores A5.1.01–A5.1.25; este documento no cambia su numeración ni convierte resultados locales en productivos.
+
+## Proyecto, etapas y reglas de continuidad
+
+OSMI Tickets vende y entrega boletos con compra registrada o invitada. El recorrido incluye Front en Next.js, HTTP Gateway, gRPC Server, PostgreSQL/PostGIS, Stripe para pagos y un Email Worker separado. A1–A4 se cerraron antes de este trabajo. **A5 está en desarrollo** y mantiene este orden: A5.1 seguridad de datos y endpoints; A5.2 cuentas y permisos; A5.3 panel «Mis boletos» y QR; A5.4 recuperación de invitados; A5.5 correo incorrecto y reclamaciones; A5.6 pruebas integradas; A5.7 verificación productiva. No empezar A5.2 hasta cerrar A5.1 o documentar expresamente su bloqueo.
+
+Las cinco copias de trabajo están en `C:\Users\RescateLocal\Downloads\OSMI-A5-Work\{osmi-server,osmi-gateway,osmi-protobuf,osmi-db,osmi-front}`. Bases locales antes de guardar continuidad: Server `fe4ee2d30c23`, Gateway `9066a8a35ebe`, Protobuf `b48b3f74f77d`, DB `58601f0c7ade`, Front `bb3083f03a07`. El Front estaba en `fix/a5-registration-errors`; las otras cuatro copias estaban en `main`. Verificar los commits de continuidad y el estado remoto al retomar; no inferir que producción cambió al guardar estas ramas.
+
+## 25 controles A5.1 (copia fiel del estado anterior)
+
+**Interpretación:** `PASS local` solo cubre la prueba citada en `a5-checklist.md`, no el gate completo ni producción. La nueva prueba de stack real quedó en **FAIL por limpieza de fixture**, aunque sus aserciones de acceso llegaron a pasar; no se usa para elevar ningún control a PASS.
+
+| Control | Estado | Evidencia o bloqueo principal |
+| --- | --- | --- |
+| A5.1.01 | Parcial | Inventario de rutas y prueba de anónimo; falta matriz completa método × rol integrada. |
+| A5.1.02 | PASS local | Allowlist exacta por método/ruta y negativos Gateway; falta verificación productiva. |
+| A5.1.03 | Parcial | JWT, revocación, cabeceras y mTLS unitarios; falta matriz integrada completa. |
+| A5.1.04 | Parcial | Negativos de dueño de ticket y QR en handler; falta cobertura integrada terminada y rutas equivalentes. |
+| A5.1.05 | Parcial | Lista propia y ruta heredada denegada; faltan filtros, paginación y stack completo. |
+| A5.1.06 | Parcial | Negativos de perfil; faltan todas las rutas y minimización de campos. |
+| A5.1.07 | Parcial | Mutación genérica restringida; faltan transiciones financieras y asistentes en matriz. |
+| A5.1.08 | Parcial | Expiración exige admin; rutas cancel/refund/status heredadas identificadas, matriz incompleta. |
+| A5.1.09 | PASS local | Remitente derivado de actor, receptor validado; transferencia pública cerrada. |
+| A5.1.10 | PASS local | Dos transferencias concurrentes en PostgreSQL, una ganadora. |
+| A5.1.11 | PASS local | QR anterior inválido, QR nuevo válido, boleto ajeno intacto en prueba aislada. |
+| A5.1.12 | Parcial | Validación de solo lectura y check-in atómico por evento probados; falta flujo HTTP/cliente. |
+| A5.1.13 | Parcial | Reglas organizador/evento en servicios; falta matriz HTTP entre eventos. |
+| A5.1.14 | Implementado | Front consulta rol actual en backend; falta navegador y sesión manipulada. |
+| A5.1.15 | Parcial | Visibilidad pública aislada; tipo activo de evento visible pero sin venta abierta aún requiere decisión y prueba. |
+| A5.1.16 | PASS local | Venta dentro de lock; precio editado concurrentemente y límite por tipo repetido probados. |
+| A5.1.17 | PASS local | Reserva independiente denegada; CreateOrder conserva reserva atómica. |
+| A5.1.18 | Parcial | Prueba privada de orden/intent/confirmación; falta integración y corte de pedidos pendientes antiguos. |
+| A5.1.19 | PASS local | Prueba aleatoria de 256 bits, hash persistido; IDs solos no prueban posesión. |
+| A5.1.20 | Parcial | Secreto en POST/sessionStorage y caducidad de 24 h; faltan dos pestañas, logs y recuperación A5.4. |
+| A5.1.21 | Parcial | Carreras Stripe/expiry y reuso aislados; falta navegador con retorno, recarga y doble clic. |
+| A5.1.22 | Parcial | Webhook firmado e idempotencia aislada; límite 4 MiB probado; falta matriz integrada completa. |
+| A5.1.23 | Parcial | No-store y varios errores/logs corregidos; registro aún enumera correo existente. |
+| A5.1.24 | Parcial | Rutas heredadas inventariadas y anónimo negativo; falta matriz autenticada completa. |
+| A5.1.25 | Parcial | Parche temprano planteado, sin PR, CI de commits finales, digests ni preflight productivo. |
+
+No hay PASS global de A5.1. Las mejoras adicionales se registran como subítems, sin renumerar: A5.1.16.a precio bajo lock, .16.b límite con tipo repetido, .22.a tamaño de webhook, .23.a caché privada, .04.a QR solo al dueño y .23.b redacción de errores/logs. La existencia de cuenta revelada por registro es A5.1.23.c y sigue abierta.
+
+## Cambios guardados en las copias y dependencias
+
+- **Protobuf:** contrato local añade `checkout_proof`, cambia confirmación a POST y expone `qr_credential` solo en respuesta privada de detalle; los tres archivos Go generados cambian junto a `proto/osmi.proto`. `go.work` es una herramienta local que referencia las tres copias Go y **no debe publicarse**.
+- **Server:** autorización ligada a usuario activo y enlaces persistidos, lectura QR del dueño, transferencia condicional con rotación QR, reserva directa deshabilitada, visibilidad y vendibilidad de catálogo, precio/currency/tax bajo bloqueo, prueba de confirmación hasheada en metadatos existentes, límites de webhook y redacción parcial. Contiene además fundación de registro A5.2 mezclada en la copia: debe separarse o justificar dependencia antes de un parche mínimo.
+- **Gateway:** allowlist exacta, identidad/mTLS, respuestas privadas sin caché, transferencia cerrada por defecto, webhook acotado; prueba nueva `internal/server/a5_live_stack_integration_test.go` está **WIP/FAIL por teardown**, ver abajo.
+- **DB:** migración 17 nueva para unicidad de correo de cuentas y perfiles invitados/registrados separados; **no aplicada a producción**. No modificar migraciones ya productivas ni ejecutar 17 sin auditoría/backup/autorización.
+- **Front:** registro/login de comprador, checkout invitado sin lectura global de clientes, prueba de confirmación en almacenamiento de pestaña, retorno Stripe, pantalla de éxito ligada a pago/fulfillment y control admin consultado al Server. Cambios visuales de Hero/Footer/dashboard comparten la copia y deben separarse del parche urgente.
+
+El contrato local aún no tiene versión publicada para que Server y Gateway de CI compilen juntos sin `go.work`. Orden de integración pendiente: Protobuf → Server/Gateway/Front revisados; migración 17 solo si el alcance aprobado requiere la fundación de registro. La prueba de confirmación A5.1 usa metadatos de orden existentes, por lo que la autorización de compra no necesita migración nueva por sí misma.
+
+## Evidencia local ya obtenida (no repetir sin cambio técnico)
+
+- Gateway: tabla de los 43 métodos/rutas declarados contra frontera anónima, JWT alterado/revocado, cabeceras de identidad, mTLS, transferencia cerrada, no-store y webhook >4 MiB: PASS en las pruebas aisladas indicadas por `a5-checklist.md`.
+- Server: negativos de dueño A/B, usuario inactivo, rol comprador/organizador, Stripe/proof y check-in por evento; PostgreSQL aislado con carrera de transferencias, QR antiguo, inventario, webhook duplicado, idempotencia y edición concurrente real de precio: PASS según pruebas anteriores registradas en `a5-checklist.md`. La edición concurrente de precio bloqueó checkout hasta el commit y usó el precio nuevo en orden, boleto y línea.
+- Front: TypeScript y tests de autenticación, checkout, errores y persistencia de referencia de compra terminada en la misma pestaña: PASS según la ejecución previa. La compilación y pruebas de la fundación de registro/invitado se documentan en `a5-customer-and-guest-foundation.md`.
+- En la última prueba con Server binario + Gateway real + PostgreSQL aislado, registro de dos compradores, perfiles persistidos, ticket propio con QR, negación a B/anónimo, perfil propio/ajeno, claims admin falsificados y usuario inactivo dieron respuestas esperadas. **El comando `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1 -v` terminó FAIL** porque el teardown intentó borrar `ticket_types` mientras quedaba un ticket sintético. La prueba no puede contarse como PASS hasta corregir limpieza, comprobar que no quedan fixtures y volver a ejecutar solo ese caso. El primer intento anterior falló por salida `INSERT 0 1` de psql; se corrigió con `-q`. No hubo Stripe, SES ni datos productivos.
+- Entorno de esa prueba: `OSMI_TEST_DATABASE_URL=postgres://osmi@127.0.0.1:55440/osmidb_test?sslmode=disable`, migración 17 y guardia `osmi-checkin-isolated-v1`; binario local compilado `C:\Users\RescateLocal\Downloads\OSMI-A5-Work\a5-server-test.exe`. La base y el binario son **sintéticos/locales**, quedan fuera de Git. Revisar antes de iniciar otra prueba; el fixture del último teardown puede seguir ahí. Ninguna clave real debe usarse para reproducirlo.
+
+Para reproducir **cuando se retome desarrollo**, después de corregir el teardown: establecer `GOWORK` al `go.work` local en `osmi-protobuf`, compilar `osmi-server/cmd` con `GOPROXY=off` al binario temporal, definir `OSMI_A5_SERVER_BINARY` y el `OSMI_TEST_DATABASE_URL` de arriba, y ejecutar únicamente el test nombrado. La prueba incluye guardia de base, genera certificados/credenciales sintéticos y no llama a Stripe/SES. Este documento de continuidad **no solicita ejecutarla ahora**.
+
+## Producción, datos históricos y límites reales
+
+Últimas revisiones productivas informadas por el propietario (7 de diciembre): Gateway `d7ec28312061476a1ea9e006a67184d9d6fcd7bd`, Server `0daa297005f508b9c5d99bb3c9bba524b6744143`; Front reportado `bb3083f`. Esas revisiones conservan exposiciones críticas previas en rutas de clientes/boletos/reserva y en prueba insuficiente de confirmación. **No se ha hecho preflight productivo actual ni desplegado A5**. El Email Worker A3, SES API, Stripe, inventario, compras y servicios productivos no se tocaron en este trabajo.
+
+La prueba privada de checkout de invitado dura 24 horas; no es recuperación duradera. Su expiración no elimina pago, orden ni boleto. Un comprador activo enlazado en DB puede consultar su orden histórica propia aunque no tenga prueba nueva; un invitado sin prueba no obtiene datos solo con pedido, email o ID Stripe. La recuperación de ese invitado corresponde a A5.4. El registro público todavía diferencia un correo existente (`AlreadyExists`): privacidad/enumeração abierta; no afirmar que un cambio de texto resuelve el canal. Transferencias deben permanecer apagadas hasta que A5.3 muestre al receptor el QR vigente. Consultar QR no debe consumirlo. Aun con pruebas locales, las carreras y el corte de Stripe requieren prueba de compatibilidad de los commits finales.
+
+Clasificación de datos: (1) fixtures del PostgreSQL local son sintéticos, recreables y pueden limpiarse **solo en el entorno guardado** al retomar; (2) cuentas/pedidos/boletos antiguos de demostración en producción podrían archivarse después de auditoría de dependencias y aprobación, sin adjudicación automática por email; (3) pagos Stripe reales, registros financieros, compradores legítimos, credenciales vigentes y trazabilidad se conservan. No borrar ni migrar la base productiva para acomodar datos ficticios. La depuración de demostración se planifica por separado.
+
+## Parche anticipado: propuesta pendiente, no liberación
+
+Es razonable priorizar un parche porque las revisiones productivas reportadas contienen autorización insuficiente. Alcance mínimo por revisar: Protobuf del proof/confirmación/QR, Server de autorización y ventas seguras, Gateway de rutas exactas/no-store/transferencia cerrada, y Front de checkout/retorno/admin seguro. Separar mejoras visuales y, si técnicamente posible, la migración 17 de registro. **No hay PR aprobado, CI de commits finales, digest inmutable ni respaldo/preflight actual**. La reversión a imágenes vulnerables no es segura: mantener checkout en mantenimiento y corregir hacia delante con imágenes revisadas o mitigación de acceso hasta verificar un reemplazo. Nunca usar el workflow Compose general para esta corrección. El plan detallado está en `a5-checklist.md`.
+
+## Próximas tareas exactas
+
+1. Corregir únicamente el teardown del test integrado WIP, inspeccionar/limpiar su fixture **en la base aislada guardada** y repetir ese test, sin nuevas compras ni envíos reales.
+2. Completar la matriz de rutas, métodos y roles HTTP→mTLS→Server→PostgreSQL con comprador A/B, invitado, staff de eventos distintos, organizador, admin, sesiones manipuladas/inactivas, QR y check-in de lectura/operación. Registrar resultado por cada control sin elevar el gate artificialmente.
+3. Probar Front/Stripe simulado: retorno, recarga, dos pestañas, doble clic, pago pendiente/histórico sin prueba, confidencialidad y compatibilidad; auditar endpoints equivalentes y logs. Resolver catálogo de evento visible con venta cerrada y la enumeración de correos con decisión de alcance A5.1/A5.2.
+4. Revisar diff completo, separar parche temprano mínimo y fundación A5.2, revisar compatibilidad de contratos/CI, preparar PR/digests/backup/reversión y pedir autorización independiente **antes** de cualquier cambio productivo.
+
+**Reserva para la rama visual:** no editar simultáneamente `src/app/checkout/page.tsx`, `src/app/success/page.tsx`, `src/lib/checkout-flow.ts`, `src/lib/purchase-confirmation.ts`, `src/lib/api.ts`, `src/proxy.ts`, `src/app/(auth)/login/page.tsx`, `src/app/(auth)/register/page.tsx`, `src/app/(dashboard)/dashboard/page.tsx`, `src/app/(dashboard)/dashboard/scanner/page.tsx` ni `next.config.ts` sin coordinar merge. Hero/Footer contienen cambios secundarios en esta rama; revisarlos al integrar el diseño.
+
+**Restricciones:** no AWS, EC2, Cloudflare, Stripe, PostgreSQL productivo, despliegues, migraciones productivas, pagos, envíos SES, recepciones DLQ ni consumo de QR real sin autorización. Conservar las dos copias privadas históricas de DLQ sin subirlas a Git. No declarar A5.1 PASS, no iniciar A5.2 y no repetir pruebas ya aprobadas sin una razón técnica.

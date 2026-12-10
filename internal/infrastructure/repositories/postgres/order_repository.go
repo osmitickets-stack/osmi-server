@@ -126,6 +126,7 @@ func (r *OrderRepository) GetByPublicID(
 			total_amount,
 			currency,
 			payment_method,
+			metadata,
 			created_at,
 			updated_at
 		FROM billing.orders
@@ -146,6 +147,7 @@ func (r *OrderRepository) GetByPublicID(
 		&order.TotalAmount,
 		&order.Currency,
 		&order.PaymentMethod,
+		&order.Metadata,
 		&order.CreatedAt,
 		&order.UpdatedAt,
 	)

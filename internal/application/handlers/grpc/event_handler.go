@@ -3,7 +3,6 @@ package grpc
 
 import (
 	"context"
-	"log"
 	"strings"
 	"time"
 
@@ -21,7 +20,10 @@ import (
 type EventHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	eventService *services.EventService
+	eventAccess  eventAuthorizer
 }
+
+func (h *EventHandler) SetEventAuthorization(access eventAuthorizer) { h.eventAccess = access }
 
 func NewEventHandler(eventService *services.EventService) *EventHandler {
 	return &EventHandler{
@@ -35,47 +37,37 @@ func NewEventHandler(eventService *services.EventService) *EventHandler {
 
 // CreateEvent maneja la creación de un nuevo evento
 func (h *EventHandler) CreateEvent(ctx context.Context, req *osmi.CreateEventRequest) (*osmi.EventResponse, error) {
-	log.Println("🎯 EVENT_HANDLER: CreateEvent ENTRÓ a la función")
-	log.Printf("🎯 EVENT_HANDLER: req type: %T", req)
-	log.Printf("🎯 EVENT_HANDLER: req value: %+v", req)
-
-	log.Printf("🎯 Validando Name: %q", req.Name)
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequireOrganizer(ctx, req.GetOrganizerId()); err != nil {
+		return nil, eventAccessError(err)
+	}
 	if req.Name == "" {
-		log.Println("🎯 ERROR: Name vacío")
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
-	log.Printf("🎯 Validando OrganizerId: %q", req.OrganizerId)
 	if req.OrganizerId == "" {
-		log.Println("🎯 ERROR: OrganizerId vacío")
 		return nil, status.Error(codes.InvalidArgument, "organizer_id is required")
 	}
 
-	log.Printf("🎯 Validando StartDate: %q", req.StartDate)
 	if req.StartDate == "" {
-		log.Println("🎯 ERROR: StartDate vacío")
 		return nil, status.Error(codes.InvalidArgument, "start_date is required")
 	}
 
-	log.Printf("🎯 Validando EndDate: %q", req.EndDate)
 	if req.EndDate == "" {
-		log.Println("🎯 ERROR: EndDate vacío")
 		return nil, status.Error(codes.InvalidArgument, "end_date is required")
 	}
 
-	log.Println("🎯 Parseando fechas...")
 	startsAt, err := time.Parse(time.RFC3339, req.StartDate)
 	if err != nil {
-		log.Printf("🎯 ERROR parseando start_date: %v", err)
 		return nil, status.Error(codes.InvalidArgument, "invalid start_date format (use RFC3339)")
 	}
 
 	endsAt, err := time.Parse(time.RFC3339, req.EndDate)
 	if err != nil {
-		log.Printf("🎯 ERROR parseando end_date: %v", err)
 		return nil, status.Error(codes.InvalidArgument, "invalid end_date format (use RFC3339)")
 	}
-	log.Printf("🎯 Fechas parseadas: startsAt=%v, endsAt=%v", startsAt, endsAt)
 
 	// Procesar Tags (de string a []string)
 	var tags []string
@@ -86,7 +78,6 @@ func (h *EventHandler) CreateEvent(ctx context.Context, req *osmi.CreateEventReq
 		}
 	}
 
-	log.Println("🎯 Creando DTO...")
 	createReq := &eventdto.CreateEventRequest{
 		Name:                req.Name,
 		Slug:                req.Name,
@@ -120,21 +111,11 @@ func (h *EventHandler) CreateEvent(ctx context.Context, req *osmi.CreateEventReq
 		AllowReservations:   req.AllowReservations,
 		ReservationDuration: int(req.ReservationDuration),
 	}
-	log.Printf("🎯 DTO creado: %+v", createReq)
-
-	log.Println("🎯 Llamando a eventService.CreateEvent...")
 	event, err := h.eventService.CreateEvent(ctx, createReq)
 	if err != nil {
-		log.Printf("🎯 ERROR en eventService.CreateEvent: %v", err)
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "event could not be created")
 	}
-	log.Printf("🎯 eventService.CreateEvent OK, event: %+v", event)
-
-	log.Println("🎯 Convirtiendo a proto...")
-	resp := h.eventToProto(event)
-	log.Printf("🎯 Respuesta preparada: %+v", resp)
-
-	return resp, nil
+	return h.eventToProto(event), nil
 }
 
 // GetEvent obtiene un evento por su ID público
@@ -145,7 +126,10 @@ func (h *EventHandler) GetEvent(ctx context.Context, req *osmi.GetEventRequest) 
 
 	event, err := h.eventService.GetEvent(ctx, req.PublicId)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "event not found")
+	}
+	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId) != nil {
+		return nil, status.Error(codes.NotFound, "event not found")
 	}
 
 	return h.eventToProto(event), nil
@@ -153,6 +137,17 @@ func (h *EventHandler) GetEvent(ctx context.Context, req *osmi.GetEventRequest) 
 
 // ListEvents lista eventos con filtros y paginación
 func (h *EventHandler) ListEvents(ctx context.Context, req *osmi.ListEventsRequest) (*osmi.EventListResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	publicOnly := req.OrganizerId == ""
+	if !publicOnly {
+		if err := h.eventAccess.RequireOrganizer(ctx, req.OrganizerId); err != nil {
+			return nil, eventAccessError(err)
+		}
+	} else if req.Status != "" && req.Status != "published" && req.Status != "live" && req.Status != "sold_out" && req.Status != "completed" && req.Status != "cancelled" {
+		return nil, status.Error(codes.PermissionDenied, "private event listing is unavailable")
+	}
 	// ========================================================================
 	// CRÍTICO: Solo crear punteros si el valor NO está vacío
 	// Si está vacío, se envía nil para que PostgreSQL lo ignore
@@ -214,6 +209,7 @@ func (h *EventHandler) ListEvents(ctx context.Context, req *osmi.ListEventsReque
 
 	// Construir filtro SOLO con valores no vacíos
 	filter := eventdto.EventFilter{
+		PublicOnly:  publicOnly,
 		Search:      req.Name,
 		Status:      eventStatus,
 		DateFrom:    dateFrom,
@@ -241,7 +237,7 @@ func (h *EventHandler) ListEvents(ctx context.Context, req *osmi.ListEventsReque
 	// Llamar al servicio
 	events, total, err := h.eventService.ListEvents(ctx, filter, pagination)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "event list unavailable")
 	}
 
 	// Convertir entidades a protobuf
@@ -267,6 +263,12 @@ func (h *EventHandler) ListEvents(ctx context.Context, req *osmi.ListEventsReque
 
 // UpdateEvent actualiza un evento existente
 func (h *EventHandler) UpdateEvent(ctx context.Context, req *osmi.UpdateEventRequest) (*osmi.EventResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequireEventManager(ctx, req.GetPublicId()); err != nil {
+		return nil, eventAccessError(err)
+	}
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event public_id is required")
 	}
@@ -304,7 +306,7 @@ func (h *EventHandler) UpdateEvent(ctx context.Context, req *osmi.UpdateEventReq
 	// Llamar al servicio
 	event, err := h.eventService.UpdateEvent(ctx, req.PublicId, updateReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "event could not be updated")
 	}
 
 	return h.eventToProto(event), nil

@@ -48,7 +48,7 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 
 	order, tickets, err := h.orderService.CreateOrder(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.FailedPrecondition, "order unavailable; check ticket availability and account details")
 	}
 
 	pbTickets := make([]*osmi.TicketResponse, len(tickets))
@@ -61,11 +61,12 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	return &osmi.OrderResponse{
-		PublicId:    order.PublicID,
-		Status:      order.Status,
-		TotalAmount: order.TotalAmount,
-		Currency:    order.Currency,
-		Tickets:     pbTickets,
-		CreatedAt:   timestamppb.New(order.CreatedAt),
+		PublicId:      order.PublicID,
+		CheckoutProof: order.CheckoutProof,
+		Status:        order.Status,
+		TotalAmount:   order.TotalAmount,
+		Currency:      order.Currency,
+		Tickets:       pbTickets,
+		CreatedAt:     timestamppb.New(order.CreatedAt),
 	}, nil
 }

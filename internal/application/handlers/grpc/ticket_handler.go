@@ -4,7 +4,6 @@ package grpc
 import (
 	"context"
 	"errors"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	ticketdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/ticket"
 	"github.com/osmitickets-stack/osmi-server/internal/api/helpers"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
-	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,7 +22,10 @@ import (
 type TicketHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	ticketService *services.TicketService
+	buyerAccess   buyerAuthorizer
 }
+
+func (h *TicketHandler) SetBuyerAuthorization(access buyerAuthorizer) { h.buyerAccess = access }
 
 func NewTicketHandler(ticketService *services.TicketService) *TicketHandler {
 	return &TicketHandler{
@@ -32,26 +33,10 @@ func NewTicketHandler(ticketService *services.TicketService) *TicketHandler {
 	}
 }
 
-// ReserveTicket maneja la reserva de tickets
+// The old standalone reservation is disconnected from the order/payment
+// transaction. Checkout reserves inventory through CreateOrder instead.
 func (h *TicketHandler) ReserveTicket(ctx context.Context, req *osmi.ReserveTicketRequest) (*osmi.TicketResponse, error) {
-	// 🔥 ELIMINADO: validación de user_id (temporalmente)
-	if req.TicketTypeId == "" {
-		return nil, status.Error(codes.InvalidArgument, "ticket_type_id is required")
-	}
-	// 🔥 COMENTADO: if req.UserId == "" { return nil, status.Error(codes.InvalidArgument, "user_id is required") }
-
-	reserveReq := &ticketdto.ReserveTicketRequest{
-		TicketID:  req.TicketTypeId,
-		UserID:    req.UserId, // Puede estar vacío
-		ExpiresAt: req.ExpiresAt.AsTime(),
-	}
-
-	ticket, err := h.ticketService.ReserveTicket(ctx, reserveReq)
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-
-	return h.ticketToProto(ticket), nil
+	return nil, status.Error(codes.Unimplemented, "use order checkout for reservations")
 }
 
 // CheckInTicket maneja el check-in de tickets
@@ -220,6 +205,12 @@ func (h *TicketHandler) CheckInTicket(
 
 // TransferTicket maneja la transferencia de tickets
 func (h *TicketHandler) TransferTicket(ctx context.Context, req *osmi.TransferTicketRequest) (*osmi.TicketResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return nil, privateAccessError(err)
+	}
 	if req.TicketId == "" {
 		return nil, status.Error(codes.InvalidArgument, "ticket_id is required")
 	}
@@ -231,16 +222,25 @@ func (h *TicketHandler) TransferTicket(ctx context.Context, req *osmi.TransferTi
 		return nil, status.Error(codes.InvalidArgument, "to_customer_id is required")
 	}
 
+	current, err := h.ticketService.GetTicket(ctx, req.TicketId)
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "record not found")
+	}
+	ownerID, err := h.buyerAccess.RequireTicketOwner(ctx, current)
+	if err != nil {
+		return nil, privateAccessError(err)
+	}
 	transferReq := &ticketdto.TransferTicketRequest{
-		TicketID:       req.TicketId,
-		FromCustomerID: req.FromCustomerId, // Puede estar vacío
-		ToCustomerID:   req.ToCustomerId,
-		Token:          req.Token,
+		TicketID:        req.TicketId,
+		FromCustomerID:  req.FromCustomerId,
+		OwnerCustomerID: ownerID,
+		ToCustomerID:    req.ToCustomerId,
+		Token:           req.Token,
 	}
 
 	ticket, err := h.ticketService.TransferTicket(ctx, transferReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.FailedPrecondition, "ticket transfer unavailable")
 	}
 
 	return h.ticketToProto(ticket), nil
@@ -248,6 +248,15 @@ func (h *TicketHandler) TransferTicket(ctx context.Context, req *osmi.TransferTi
 
 // UpdateTicket actualiza información de un ticket
 func (h *TicketHandler) UpdateTicket(ctx context.Context, req *osmi.UpdateTicketRequest) (*osmi.TicketResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
+	if req.Status != nil {
+		return nil, status.Error(codes.PermissionDenied, "ticket status requires a dedicated operation")
+	}
 	if req.TicketId == "" {
 		return nil, status.Error(codes.InvalidArgument, "ticket_id is required")
 	}
@@ -261,7 +270,7 @@ func (h *TicketHandler) UpdateTicket(ctx context.Context, req *osmi.UpdateTicket
 
 	ticket, err := h.ticketService.UpdateTicket(ctx, req.TicketId, updateReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "ticket could not be updated")
 	}
 
 	return h.ticketToProto(ticket), nil
@@ -269,23 +278,38 @@ func (h *TicketHandler) UpdateTicket(ctx context.Context, req *osmi.UpdateTicket
 
 // GetTicket obtiene un ticket por ID
 func (h *TicketHandler) GetTicket(ctx context.Context, req *osmi.GetTicketRequest) (*osmi.TicketResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return nil, privateAccessError(err)
+	}
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "ticket id is required")
 	}
 
 	ticket, err := h.ticketService.GetTicket(ctx, req.Id)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "record not found")
+	}
+	_, ownerErr := h.buyerAccess.RequireTicketOwner(ctx, ticket)
+	if ownerErr != nil {
+		if adminErr := h.buyerAccess.RequireSuperuser(ctx); adminErr != nil {
+			return nil, privateAccessError(ownerErr)
+		}
 	}
 
-	return h.ticketToProto(ticket), nil
+	response := h.ticketToProto(ticket)
+	if ownerErr == nil && ticket.QRCodeData != nil && (ticket.Status == "sold" || ticket.Status == "checked_in") {
+		response.QrCredential = *ticket.QRCodeData
+	}
+	return response, nil
 }
 
 // ListTickets lista tickets con filtros y paginación
 func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRequest) (*osmi.TicketListResponse, error) {
-	userID, ok := osmicontext.GetUserID(ctx)
-	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "authenticated user is required")
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
 	}
 	filter := &ticketdto.TicketFilter{
 		Status:   req.Status,
@@ -303,21 +327,15 @@ func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRe
 	if pagination.PageSize <= 0 {
 		pagination.PageSize = 20
 	}
-	customerID, err := h.ticketService.GetCustomerIDByUserID(ctx, userID)
-	if errors.Is(err, services.ErrCustomerProfileNotFound) {
-		return &osmi.TicketListResponse{
-			Tickets: []*osmi.TicketResponse{}, Page: int32(pagination.Page),
-			PageSize: int32(pagination.PageSize),
-		}, nil
-	}
+	customerID, err := h.buyerAccess.CurrentCustomerID(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Internal, "customer lookup failed")
+		return nil, privateAccessError(err)
 	}
 	filter.CustomerID = &customerID
 
 	tickets, total, err := h.ticketService.ListTickets(ctx, filter, pagination)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "ticket list unavailable")
 	}
 
 	pbTickets := make([]*osmi.TicketResponse, 0, len(tickets))
@@ -341,13 +359,19 @@ func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRe
 
 // GetTicketStats obtiene estadísticas de tickets para un evento
 func (h *TicketHandler) GetTicketStats(ctx context.Context, req *osmi.GetTicketStatsRequest) (*osmi.TicketStatsResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	if req.EventId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event_id is required")
 	}
 
 	stats, err := h.ticketService.GetTicketStats(ctx, req.EventId)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "record not found")
 	}
 
 	return &osmi.TicketStatsResponse{
@@ -364,34 +388,26 @@ func (h *TicketHandler) GetTicketStats(ctx context.Context, req *osmi.GetTicketS
 	}, nil
 }
 
-// GetUserTickets obtiene tickets de un usuario
-func (h *TicketHandler) GetUserTickets(ctx context.Context, req *osmi.GetUserTicketsRequest) (*osmi.TicketListResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
+// The legacy path is intentionally unavailable; /v1/tickets scopes by actor.
+func (h *TicketHandler) GetUserTickets(ctx context.Context, _ *osmi.GetUserTicketsRequest) (*osmi.TicketListResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
 	}
-	log.Printf("GetUserTickets llamado para user_id: %s (pendiente de implementación)", req.UserId)
-	return &osmi.TicketListResponse{
-		Tickets:    []*osmi.TicketResponse{},
-		TotalCount: 0,
-		Page:       1,
-		PageSize:   20,
-		TotalPages: 0,
-	}, nil
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return nil, privateAccessError(err)
+	}
+	return nil, status.Error(codes.Unimplemented, "use the authenticated ticket list")
 }
 
-// GetCustomerTickets obtiene tickets de un cliente
-func (h *TicketHandler) GetCustomerTickets(ctx context.Context, req *osmi.GetCustomerTicketsRequest) (*osmi.TicketListResponse, error) {
-	if req.PublicId == "" {
-		return nil, status.Error(codes.InvalidArgument, "customer public_id is required")
+// The legacy customer-ID path is intentionally unavailable.
+func (h *TicketHandler) GetCustomerTickets(ctx context.Context, _ *osmi.GetCustomerTicketsRequest) (*osmi.TicketListResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
 	}
-	log.Printf("GetCustomerTickets llamado para customer_id: %s (pendiente de implementación)", req.PublicId)
-	return &osmi.TicketListResponse{
-		Tickets:    []*osmi.TicketResponse{},
-		TotalCount: 0,
-		Page:       1,
-		PageSize:   20,
-		TotalPages: 0,
-	}, nil
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return nil, privateAccessError(err)
+	}
+	return nil, status.Error(codes.Unimplemented, "use the authenticated ticket list")
 }
 
 // ticketToProto convierte una entidad Ticket a protobuf TicketResponse
@@ -434,9 +450,15 @@ func safeStringID(id *int64) string {
 
 // ExpireReservations libera reservas expiradas
 func (h *TicketHandler) ExpireReservations(ctx context.Context, req *osmi.Empty) (*osmi.ExpireReservationsResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	count, err := h.ticketService.ReleaseExpiredReservations(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "reservation expiry unavailable")
 	}
 
 	return &osmi.ExpireReservationsResponse{

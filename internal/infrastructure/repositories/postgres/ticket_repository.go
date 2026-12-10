@@ -661,25 +661,19 @@ func (r *TicketRepository) ReleaseReservation(ctx context.Context, ticketID int6
 }
 
 // Transfer transfiere un ticket a otro cliente
-func (r *TicketRepository) Transfer(ctx context.Context, ticketID int64, toCustomerID int64, transferToken string) error {
-	// Obtener el customer_id actual
-	var fromCustomerID int64
-	err := r.db.QueryRow(ctx, `SELECT customer_id FROM ticketing.tickets WHERE id = $1`, ticketID).Scan(&fromCustomerID)
-	if err != nil {
-		return r.handleError(err, "failed to get current customer")
-	}
-
+func (r *TicketRepository) Transfer(ctx context.Context, ticketID int64, ownerCustomerID int64, toCustomerID int64, transferToken string, newCredential string) error {
 	query := `
         UPDATE ticketing.tickets 
         SET customer_id = $1, 
             transferred_from = $2, 
             transferred_at = NOW(),
             transfer_token = $3,
+            qr_code_data = $5,
             status = 'sold',
             updated_at = NOW()
-        WHERE id = $4 AND status = 'sold'
+        WHERE id = $4 AND customer_id = $2 AND status = 'sold'
     `
-	cmdTag, err := r.db.Exec(ctx, query, toCustomerID, fromCustomerID, transferToken, ticketID)
+	cmdTag, err := r.db.Exec(ctx, query, toCustomerID, ownerCustomerID, transferToken, ticketID, newCredential)
 
 	if err != nil {
 		return r.handleError(err, "failed to transfer ticket")

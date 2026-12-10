@@ -18,7 +18,10 @@ import (
 type TicketTypeHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	ticketTypeService *services.TicketTypeService
+	eventAccess       eventAuthorizer
 }
+
+func (h *TicketTypeHandler) SetEventAuthorization(access eventAuthorizer) { h.eventAccess = access }
 
 func NewTicketTypeHandler(ticketTypeService *services.TicketTypeService) *TicketTypeHandler {
 	return &TicketTypeHandler{
@@ -28,6 +31,12 @@ func NewTicketTypeHandler(ticketTypeService *services.TicketTypeService) *Ticket
 
 // CreateTicketType maneja la creación de un tipo de ticket
 func (h *TicketTypeHandler) CreateTicketType(ctx context.Context, req *osmi.CreateTicketTypeRequest) (*osmi.TicketTypeResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequireEventManager(ctx, req.GetEventId()); err != nil {
+		return nil, eventAccessError(err)
+	}
 	if req.EventId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event_id is required")
 	}
@@ -103,12 +112,28 @@ func (h *TicketTypeHandler) GetTicketType(ctx context.Context, req *osmi.GetTick
 	if err != nil {
 		return nil, status.Error(codes.Internal, "failed to get event id")
 	}
+	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, eventID) != nil {
+		return nil, status.Error(codes.NotFound, "ticket type not found")
+	}
+	if (!ticketType.IsActive || ticketType.IsHidden) && h.eventAccess.RequireEventManager(ctx, eventID) != nil {
+		return nil, status.Error(codes.NotFound, "ticket type not found")
+	}
 
 	return h.ticketTypeToProto(ticketType, eventID), nil
 }
 
 // ListTicketTypes lista tipos de ticket con filtros
 func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListTicketTypesRequest) (*osmi.TicketTypeListResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if req.EventId == "" {
+		if err := h.eventAccess.RequireSuperuser(ctx); err != nil {
+			return nil, adminAccessError(err)
+		}
+	} else if h.eventAccess.RequirePublicEventOrManager(ctx, req.EventId) != nil {
+		return nil, status.Error(codes.NotFound, "event not found")
+	}
 	filter := &tickettypedto.TicketTypeFilter{}
 
 	if req.IsActive {
@@ -139,6 +164,16 @@ func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListT
 
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
+	}
+	if req.EventId != "" && h.eventAccess.RequireEventManager(ctx, req.EventId) != nil {
+		publicTypes := make([]*entities.TicketType, 0, len(ticketTypes))
+		for _, tt := range ticketTypes {
+			if tt.IsActive && !tt.IsHidden {
+				publicTypes = append(publicTypes, tt)
+			}
+		}
+		ticketTypes = publicTypes
+		total = int64(len(publicTypes))
 	}
 
 	pbTicketTypes := make([]*osmi.TicketTypeResponse, len(ticketTypes))

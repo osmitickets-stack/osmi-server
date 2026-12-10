@@ -70,7 +70,7 @@ func TestValidateEventReadOnly(t *testing.T) {
 	}
 	for _, state := range []string{"sold", "checked_in", "reserved", "refunded", "cancelled"} {
 		t.Run(state, func(t *testing.T) {
-			ticket := &entities.Ticket{PublicID: ticketID, EventID: 88, Status: state}
+			ticket := &entities.Ticket{PublicID: ticketID, EventID: 88, Status: state, QRCodeData: &credential}
 			before := *ticket
 			repo := &validationTicketRepo{ticket: ticket}
 			events := authEventRepoStub{find: func(_ context.Context, id string) (*entities.Event, error) {

@@ -31,7 +31,8 @@ func (s *fakeTicketEmailSender) SendOrderTicketsEmailWithAttempt(
 	s.attempts = append(s.attempts, attempt)
 	if s.failNext {
 		s.failNext = false
-		return "", errors.New("simulated transport failure")
+		// SES explicitly rejected this attempt before acceptance; retry is safe.
+		return "", &email.SendFailure{Kind: email.SendRetrySafe, Code: "ses_throttled"}
 	}
 	return "test-message-" + attempt.String(), nil
 }
@@ -51,7 +52,7 @@ func requireIntegrationDB(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("REFUSING integration tests: invalid test database URL")
 	}
-	if config.ConnConfig.Host != "127.0.0.1" || config.ConnConfig.Port != 55439 ||
+	if config.ConnConfig.Host != "127.0.0.1" || (config.ConnConfig.Port != 55439 && config.ConnConfig.Port != 55440) ||
 		config.ConnConfig.Database != "osmidb_test" || config.ConnConfig.User != "osmi" {
 		t.Fatal("REFUSING integration tests: expected isolated PostgreSQL at 127.0.0.1:55439 as osmi/osmidb_test")
 	}
@@ -87,7 +88,8 @@ func requireIntegrationDB(t *testing.T) *pgxpool.Pool {
 	}
 
 	if databaseName != "osmidb_test" || databaseUser != "osmi" ||
-		markerCount != 1 || marker != "osmi-checkin-isolated-v1" || migrationVersion != 14 || migrationDirty {
+		markerCount != 1 || marker != "osmi-checkin-isolated-v1" ||
+		(migrationVersion != 14 && migrationVersion != 17) || migrationDirty {
 		t.Fatal("REFUSING integration tests: database identity or schema guard mismatch")
 	}
 

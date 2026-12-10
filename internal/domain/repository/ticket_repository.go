@@ -95,7 +95,7 @@ type TicketRepository interface {
 	UpdateStatus(ctx context.Context, ticketID int64, status enums.TicketStatus) error
 	Reserve(ctx context.Context, ticketID int64, reservedBy int64, expiresAt time.Time) error
 	ReleaseReservation(ctx context.Context, ticketID int64) error
-	Transfer(ctx context.Context, ticketID int64, toCustomerID int64, transferToken string) error
+	Transfer(ctx context.Context, ticketID int64, ownerCustomerID int64, toCustomerID int64, transferToken string, newCredential string) error
 	Cancel(ctx context.Context, ticketID int64) error
 	Refund(ctx context.Context, ticketID int64) error
 

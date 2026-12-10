@@ -121,7 +121,7 @@ func main() {
 	)
 	userService := services.NewUserService(
 		userRepo,
-		customerRepo,
+		userRepo,
 		nil,
 		hasher,
 		jwtService,
@@ -158,12 +158,22 @@ func main() {
 
 	customerHandler := handlersgrpc.NewCustomerHandler(customerService)
 	ticketHandler := handlersgrpc.NewTicketHandler(ticketService)
+	buyerAuthorization := services.NewBuyerAuthorizationService(userRepo, customerRepo)
+	buyerAuthorization.SetEventManagementRepos(eventRepo, organizerRepo)
+	buyerAuthorization.SetOrderRepo(orderRepo)
+	customerHandler.SetBuyerAuthorization(buyerAuthorization)
+	ticketHandler.SetBuyerAuthorization(buyerAuthorization)
 	eventHandler := handlersgrpc.NewEventHandler(eventService)
+	eventHandler.SetEventAuthorization(buyerAuthorization)
 	userHandler := handlersgrpc.NewUserHandler(userService, cfg.JWT.SecretKey)
+	userHandler.SetBuyerAuthorization(buyerAuthorization)
 	categoryHandler := handlersgrpc.NewCategoryHandler(categoryService)
+	categoryHandler.SetEventAuthorization(buyerAuthorization)
 	ticketTypeHandler := handlersgrpc.NewTicketTypeHandler(ticketTypeService)
+	ticketTypeHandler.SetEventAuthorization(buyerAuthorization)
 	orderHandler := handlersgrpc.NewOrderHandler(orderService)
 	paymentHandler := handlersgrpc.NewPaymentHandler(paymentService)
+	paymentHandler.SetBuyerAuthorization(buyerAuthorization)
 	webhookHandler := handlersgrpc.NewWebhookHandler(paymentService)
 
 	log.Println("✅ Handlers específicos creados")

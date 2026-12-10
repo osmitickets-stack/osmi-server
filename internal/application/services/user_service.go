@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,40 +18,44 @@ import (
 )
 
 type UserService struct {
-	userRepo     repository.UserRepository
-	customerRepo repository.CustomerRepository
-	sessionRepo  repository.SessionRepository
-	hasher       *security.PasswordHasher
-	jwtService   *security.JWTService
-	redisClient  *cache.RedisClient
+	userRepo         repository.UserRepository
+	registrationRepo repository.CustomerRegistrationRepository
+	sessionRepo      repository.SessionRepository
+	hasher           *security.PasswordHasher
+	jwtService       *security.JWTService
+	redisClient      *cache.RedisClient
 }
 
 func NewUserService(
 	userRepo repository.UserRepository,
-	customerRepo repository.CustomerRepository,
+	registrationRepo repository.CustomerRegistrationRepository,
 	sessionRepo repository.SessionRepository,
 	hasher *security.PasswordHasher,
 	jwtService *security.JWTService,
 	redisClient *cache.RedisClient,
 ) *UserService {
 	return &UserService{
-		userRepo:     userRepo,
-		customerRepo: customerRepo,
-		sessionRepo:  sessionRepo,
-		hasher:       hasher,
-		jwtService:   jwtService,
-		redisClient:  redisClient,
+		userRepo:         userRepo,
+		registrationRepo: registrationRepo,
+		sessionRepo:      sessionRepo,
+		hasher:           hasher,
+		jwtService:       jwtService,
+		redisClient:      redisClient,
 	}
 }
 
 func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserRequest) (*entities.User, error) {
+	if req == nil {
+		return nil, errors.New("registration request is required")
+	}
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if err := s.validateCreateUserRequest(req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
 	existing, err := s.userRepo.GetByEmail(ctx, req.Email)
 	if err == nil && existing != nil {
-		return nil, errors.New("email already registered")
+		return nil, repository.ErrUserEmailExists
 	}
 	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
 		return nil, fmt.Errorf("failed to check email existence: %w", err)
@@ -100,21 +105,14 @@ func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserReque
 		user.FullName = &fullName
 	}
 
-	role := req.Role
-	if role == "" {
-		role = "customer"
-	}
-	user.SetRole(role)
+	// Public registration cannot grant a role supplied by the client.
+	user.SetRole("customer")
 
 	if req.DateOfBirth != "" {
 		dob, err := time.Parse("2006-01-02", req.DateOfBirth)
 		if err == nil {
 			user.DateOfBirth = &dob
 		}
-	}
-
-	if err := s.userRepo.Create(ctx, user); err != nil {
-		return nil, fmt.Errorf("failed to create user: %w", err)
 	}
 
 	customer := &entities.Customer{
@@ -128,8 +126,8 @@ func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserReque
 		UpdatedAt: now,
 	}
 
-	if err := s.customerRepo.Create(ctx, customer); err != nil {
-		log.Printf("Warning: failed to create customer profile for user %s: %v", user.PublicID, err)
+	if err := s.registrationRepo.CreateCustomerAccount(ctx, user, customer); err != nil {
+		return nil, fmt.Errorf("failed to create customer account: %w", err)
 	}
 
 	return user, nil
@@ -148,6 +146,7 @@ type AuthResponse struct {
 
 // Authenticate verifica credenciales y devuelve el usuario autenticado
 func (s *UserService) Authenticate(ctx context.Context, email, password string) (*AuthResponse, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 
 	if email == "" || password == "" {
 		return nil, errors.New("email and password are required")

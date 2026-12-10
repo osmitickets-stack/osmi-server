@@ -344,6 +344,7 @@ func (s *EventService) GetEvent(ctx context.Context, eventID string) (*entities.
 func (s *EventService) ListEvents(ctx context.Context, filter eventdto.EventFilter, pagination commondto.Pagination) ([]*entities.Event, int64, error) {
 	// Convertir filter a map para el repositorio
 	dbFilter := make(map[string]interface{})
+	if filter.PublicOnly { dbFilter["public_only"] = true }
 
 	if filter.Search != "" {
 		dbFilter["search"] = filter.Search

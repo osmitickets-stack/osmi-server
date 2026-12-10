@@ -2,6 +2,10 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -97,7 +101,10 @@ func (s *OrderService) CreateOrder(
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].TicketTypeID < items[j].TicketTypeID
 	})
-	for _, item := range items {
+	for i, item := range items {
+		if i > 0 && item.TicketTypeID == items[i-1].TicketTypeID {
+			return nil, nil, fmt.Errorf("duplicate ticket type in order")
+		}
 		ticketType, err := s.ticketTypeRepo.FindByPublicID(
 			ctx,
 			item.TicketTypeID,
@@ -122,7 +129,21 @@ func (s *OrderService) CreateOrder(
 			)
 		}
 
-		unitPrice := ticketType.BasePrice
+		// The public lookup happened before the inventory lock. Read the
+		// financial fields while holding that lock so an organizer's concurrent
+		// price edit cannot produce a charge based on stale ticket data.
+		var unitPrice, taxRate float64
+		var currency string
+		var eventID int64
+		if err := tx.QueryRow(ctx, `
+			SELECT base_price, currency, tax_rate, event_id
+			FROM ticketing.ticket_types WHERE id=$1
+		`, ticketType.ID).Scan(&unitPrice, &currency, &taxRate, &eventID); err != nil {
+			return nil, nil, fmt.Errorf("load locked ticket price: %w", err)
+		}
+		if !strings.EqualFold(currency, "MXN") {
+			return nil, nil, fmt.Errorf("ticket currency is unavailable for MXN checkout")
+		}
 		itemTotal := unitPrice * float64(item.Quantity)
 
 		orderItems = append(
@@ -153,20 +174,20 @@ func (s *OrderService) CreateOrder(
 			ticket := &entities.Ticket{
 				PublicID:     ticketPublicID,
 				TicketTypeID: ticketType.ID,
-				EventID:      ticketType.EventID,
+				EventID:      eventID,
 				CustomerID:   customerID,
 				Code: fmt.Sprintf(
 					"ORD-%d-%d-%s",
-					ticketType.EventID,
+					eventID,
 					ticketType.ID,
 					uuid.New().String()[:8],
 				),
 				SecretHash:           uuid.New().String(),
 				QRCodeData:           &qrCredential,
 				Status:               "reserved",
-				FinalPrice:           ticketType.BasePrice,
-				Currency:             ticketType.Currency,
-				TaxAmount:            ticketType.BasePrice * ticketType.TaxRate,
+				FinalPrice:           unitPrice,
+				Currency:             currency,
+				TaxAmount:            unitPrice * taxRate,
 				ReservedAt:           &now,
 				ReservationExpiresAt: timePtr(now.Add(15 * time.Minute)),
 				CreatedAt:            now,
@@ -203,8 +224,19 @@ func (s *OrderService) CreateOrder(
 	if customerName == "" {
 		customerName = "Cliente OSMI"
 	}
+	proofBytes := make([]byte, 32)
+	if _, err := rand.Read(proofBytes); err != nil {
+		return nil, nil, fmt.Errorf("create checkout proof: %w", err)
+	}
+	checkoutProof := base64.RawURLEncoding.EncodeToString(proofBytes)
+	proofHash := sha256.Sum256([]byte(checkoutProof))
 
 	order := &entities.Order{
+		CheckoutProof: checkoutProof,
+		Metadata: map[string]interface{}{
+			"checkout_proof_sha256":     hex.EncodeToString(proofHash[:]),
+			"checkout_proof_expires_at": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+		},
 		CustomerID:       customerID,
 		CustomerEmail:    req.CustomerEmail,
 		CustomerName:     &customerName,

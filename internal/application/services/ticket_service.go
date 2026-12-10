@@ -3,6 +3,7 @@ package services
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -327,6 +328,9 @@ func (s *TicketService) CheckInTicket(
 	if ticket.PublicID != ticketPublicID {
 		return nil, ErrTicketCredentialInvalid
 	}
+	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
+		return nil, ErrTicketCredentialInvalid
+	}
 
 	result := &ticketdto.TicketCheckInResponse{
 		Accepted:       false,
@@ -427,21 +431,17 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if req.ToCustomerID == "" {
 		return nil, errors.New("to_customer_id is required")
 	}
+	if req.OwnerCustomerID <= 0 {
+		return nil, ErrBuyerAccessDenied
+	}
 
 	ticket, err := s.ticketRepo.GetByPublicID(ctx, req.TicketID)
 	if err != nil {
 		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
-	// Si se proporciona from_customer_id, validar ownership
-	if req.FromCustomerID != "" {
-		fromCustomer, err := s.customerRepo.GetByPublicID(ctx, req.FromCustomerID)
-		if err != nil {
-			return nil, fmt.Errorf("sender customer not found: %w", err)
-		}
-		if ticket.CustomerID == nil || *ticket.CustomerID != fromCustomer.ID {
-			return nil, errors.New("ticket does not belong to sender")
-		}
+	if ticket.CustomerID == nil || *ticket.CustomerID != req.OwnerCustomerID {
+		return nil, ErrBuyerAccessDenied
 	}
 
 	if !ticket.CanBeTransferred() {
@@ -452,13 +452,20 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if err != nil {
 		return nil, fmt.Errorf("recipient customer not found: %w", err)
 	}
-
-	transferToken := req.Token
-	if transferToken == "" {
-		transferToken = uuid.New().String()
+	if toCustomer == nil || !toCustomer.IsActive || toCustomer.UserID == nil || toCustomer.ID == req.OwnerCustomerID {
+		return nil, errors.New("recipient must have a distinct active account")
 	}
 
-	err = s.ticketRepo.Transfer(ctx, ticket.ID, toCustomer.ID, transferToken)
+	transferToken := uuid.New().String()
+	if s.ticketCredential == nil {
+		return nil, errors.New("ticket credential service is not configured")
+	}
+	newCredential, err := s.ticketCredential.SignFresh(ticket.PublicID)
+	if err != nil {
+		return nil, fmt.Errorf("rotate transferred ticket credential: %w", err)
+	}
+
+	err = s.ticketRepo.Transfer(ctx, ticket.ID, req.OwnerCustomerID, toCustomer.ID, transferToken, newCredential)
 	if err != nil {
 		return nil, fmt.Errorf("transfer failed: %w", err)
 	}
@@ -827,6 +834,9 @@ func (s *TicketService) ValidateTicketCredential(
 	// El UUID obtenido de la firma debe coincidir exactamente
 	// con el ticket recuperado de PostgreSQL.
 	if ticket.PublicID != ticketPublicID {
+		return nil, ErrTicketCredentialInvalid
+	}
+	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
 		return nil, ErrTicketCredentialInvalid
 	}
 

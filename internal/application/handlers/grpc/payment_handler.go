@@ -15,7 +15,10 @@ import (
 type PaymentHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	paymentService *services.PaymentService
+	buyerAccess    buyerAuthorizer
 }
+
+func (h *PaymentHandler) SetBuyerAuthorization(access buyerAuthorizer) { h.buyerAccess = access }
 
 func NewPaymentHandler(paymentService *services.PaymentService) *PaymentHandler {
 	return &PaymentHandler{
@@ -25,6 +28,12 @@ func NewPaymentHandler(paymentService *services.PaymentService) *PaymentHandler 
 
 // CreatePayment crea un nuevo pago usando TU DTO existente
 func (h *PaymentHandler) CreatePayment(ctx context.Context, req *osmi.CreatePaymentRequest) (*osmi.PaymentProcessingResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	if req.OrderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "order_id is required")
 	}
@@ -112,6 +121,12 @@ func (h *PaymentHandler) CreatePaymentIntent(
 			"order_id is required",
 		)
 	}
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireOrderAccess(ctx, req.OrderId, req.GetCheckoutProof()); err != nil {
+		return nil, privateAccessError(err)
+	}
 
 	if req.Currency == "" {
 		req.Currency = "MXN"
@@ -129,7 +144,7 @@ func (h *PaymentHandler) CreatePaymentIntent(
 	if err != nil {
 		return nil, status.Error(
 			codes.Internal,
-			err.Error(),
+			"payment intent unavailable",
 		)
 	}
 
@@ -151,6 +166,12 @@ func (h *PaymentHandler) GetOrderConfirmation(
 	if req.PaymentIntentId == "" {
 		return nil, status.Error(codes.InvalidArgument, "payment_intent_id is required")
 	}
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireOrderAccess(ctx, req.OrderId, req.GetCheckoutProof()); err != nil {
+		return nil, privateAccessError(err)
+	}
 
 	confirmation, err := h.paymentService.GetOrderConfirmation(
 		ctx,
@@ -158,7 +179,7 @@ func (h *PaymentHandler) GetOrderConfirmation(
 		req.PaymentIntentId,
 	)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.FailedPrecondition, "order confirmation unavailable")
 	}
 
 	items := make([]*osmi.OrderConfirmationItem, 0, len(confirmation.Items))

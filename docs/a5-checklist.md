@@ -1,0 +1,380 @@
+# A5 — Acceso seguro a Mis boletos
+
+This is the single stage checklist. A local PASS does not imply a production
+PASS. Production changes require separate authorization.
+
+| Stage | Status | Evidence required before moving on |
+| --- | --- | --- |
+| A5.1 Security of data and endpoints | IN PROGRESS | Route and method inventory; verified ownership and role checks in Server; negative and concurrency tests; deployed revision comparison |
+| A5.2 Accounts and permissions | PENDING | Registration regression, existing account audit, role escalation tests |
+| A5.3 My tickets panel | PENDING | Paid ticket list and individual QR read without state mutation |
+| A5.4 Guest recovery | PENDING | One-time proof, expiry, rate limits, no enumeration or automatic ownership transfer |
+| A5.5 Wrong email and claims | PENDING | Support identity procedure and verified support channel |
+| A5.6 Integrated tests | PENDING | Browser, Gateway, Server and isolated PostgreSQL flows including concurrency |
+| A5.7 Production verification | PENDING | Version preflight, reviewed PRs, backups, limited deployment, rollback and production checks |
+
+The two preliminary registration and guest checkout checks passed in isolated
+tests. Neither has been deployed or verified in production.
+
+## A5.1 findings
+
+- Production Vercel deployment `bb3083f` uses unsigned browser token claims to
+  guard `/admin`. Its API authorization has not been bypassed by this finding.
+- EC2 image revisions supplied on 2026-12-07: Gateway `d7ec283`, Server
+  `0daa297`. Those commits contain an overbroad anonymous Gateway allowlist and
+  Server handlers that read or change customer and ticket records without an
+  ownership check. Treat this as critical until corrected and deployed.
+- The isolated Gateway change defines public methods and paths explicitly.
+  Sensitive account, order, payment and ticket responses carry `private,
+  no-store` to avoid browser/proxy caching of buyer data, authentication tokens
+  or QR credentials.
+  Its unit tests passed. Authenticated authorization must still be enforced by
+  Server; Gateway authentication alone does not prove buyer ownership.
+- Production also permits anonymous standalone `/v1/tickets/reserve`, which
+  reserves inventory outside the order/payment flow. The isolated fix removes
+  its public route and disables this legacy operation in Server. CreateOrder
+  remains the checkout reservation path. No production inventory was touched.
+- Server changes in the local copy resolve active buyer, customer, organizer,
+  event and order links from PostgreSQL. Customer and user records, individual
+  tickets, ticket transfers, event/category/ticket-type writes and direct
+  payment creation are checked by role or owner. Client IDs, email equality
+  and JWT role claims are not ownership proof.
+- Transfer now uses an owner-conditional SQL update and rotates the QR in the
+  same update. Validate and Check-in compare the presented signed QR to the
+  current stored QR. The old QR is rejected after a transfer. An authenticated
+  individual ticket read can now return the current QR only to its owner;
+  even a superuser reading ticket metadata does not receive that credential.
+  paginated and transfer responses omit it. The recipient still needs the
+  A5.3 browser view before transfer can be enabled in production. Gateway
+  defaults `ENABLE_TICKET_TRANSFERS` to false and blocks the transfer POST
+  while still allowing owner-checked ticket reads; enabling it later requires
+  an explicit deployment review.
+- The front `/admin` gate now consults the server's current role using the
+  signed token. Its local TypeScript check passed; a browser/Gateway/Server
+  integration check remains.
+- The live message confirmation design uses order UUID plus Stripe intent ID
+  as bearer-like evidence. The local checkout now issues a random 256-bit
+  proof, persists only its SHA-256 hash, requires it for intent creation and
+  order confirmation for up to 24 hours for guest orders, and sends it only in POST bodies. The front keeps it in
+  tab session storage and removes the Stripe return query after reading it.
+  A copied order or Stripe ID alone is insufficient in the local code.
+  A historical order already linked to an active buyer remains accessible to
+  that buyer after proof expiry; a different buyer cannot use that exception.
+  Guest orders without a valid proof remain closed to identifier-only reads.
+- Public event, category and ticket-type reads are now scoped to published
+  public events. Hidden and inactive ticket types are omitted for anonymous
+  readers. The inventory reservation transaction checks that event and type
+  are sellable before reserving, preventing direct API purchase of hidden or
+  draft inventory. Checkout now reads price, currency, tax rate and event ID
+  after obtaining the inventory lock. A stale preliminary ticket-type lookup
+  cannot charge an old price or mix a non-MXN ticket with an MXN order.
+  Duplicate line items for one ticket type cannot evade its per-order limit.
+- `ListTickets` now checks the active customer link against PostgreSQL instead
+  of accepting a token's user ID alone. Reservation expiry requires admin.
+- The public Stripe webhook reads at most 4 MiB before forwarding to gRPC;
+  an oversized body receives HTTP 413. Its signature verification and payment
+  handling remain in Server. A local oversized-body test passed.
+- Local evidence so far: Gateway route tests PASS; Server negative role and
+  ownership tests PASS; isolated PostgreSQL transfer concurrency and old-QR
+  rejection tests PASS; checkout proof hash storage PASS; frontend TypeScript
+  check and checkout-flow tests PASS. PostgreSQL sale restriction and public
+  event visibility tests PASS on the guarded local cluster; Server handlers,
+  services, PostgreSQL repositories and security packages all passed after
+  the fixture updates. The isolated stale-price integration test passed on
+  2026-12-08. A separate real concurrent price-edit test passed on 2026-12-09:
+  checkout was observed waiting on PostgreSQL's row lock before the editor
+  committed, then order, ticket and line item used the committed new price.
+  The transfer integration test also confirmed that the old owner loses QR
+  access and the active recipient gains access to the rotated credential.
+  These do not prove production remediation. Validate and Check-in
+  remain staff/event-scoped.
+
+## A5.1 exact pending work
+
+1. Test the complete HTTP → mTLS gRPC → Server → PostgreSQL path for anonymous,
+   buyer A, buyer B, organizer and superuser, including checkout and transfer.
+2. Resolve compatibility for pre-existing pending orders that have no checkout
+   proof before a coordinated rollout. Do not weaken proof checks by trusting
+   an order ID, email address or Stripe ID. Define proof expiry and guest
+   recovery with A5.4; no earlier purchase or ticket may be reassigned by
+   matching an email address.
+3. Give the recipient a usable browser view for the new QR before enabling
+   transfer in production. The local owner-checked individual API read now
+   returns `qr_credential`; A5.3 must render it without consuming the ticket.
+   The Gateway gate must remain closed until that view passes A5.3.
+4. Review direct payment and event-management compatibility with current
+   clients. Confirm the front admin gate against a local API.
+5. Document a coordinated deployment dependency. Nothing is deployed yet;
+   current production findings remain active until an independently authorized
+   release.
+
+## A5.1 security register (single source)
+
+The local version is an uncommitted isolated copy based on Gateway `9066a8a`,
+Server `fe4ee2d`, Front `bb3083f` plus local protobuf changes. Production EC2
+uses Gateway `d7ec283` and Server `0daa297`; production front was reported as
+`bb3083f`. GitHub `main` was checked read-only on 2026-12-08 and still points
+to the isolated copies' base commits: Server `fe4ee2d`, Gateway `9066a8a`,
+Protobuf `b48b3f7`, Front `bb3083f`, DB `58601f0`. Local tests do not change
+those versions.
+
+| Finding | Severity | Route/area | Local correction | Evidence | Production |
+| --- | --- | --- | --- | --- | --- |
+| Anonymous customer and management operations | Critical | `/v1/customers*`, `/v1/events*`, `/v1/ticket-types*`, `/v1/tickets/reserve` | Exact method/path allowlist; owner/admin/organizer DB checks; standalone reserve disabled | Route and negative tests PASS; full path pending | Vulnerable revisions active |
+| Cross-buyer ticket/customer/user read or mutation | Critical | `/v1/tickets*`, `/v1/customers*`, `/v1/users*` | Active DB linked owner and admin guards; legacy ID list disabled | Negative tests PASS; integrated path pending | Vulnerable revision active |
+| Forged front admin role | High | `/admin` | Server-backed active role check | TypeScript PASS; browser check pending | Vulnerable front revision active |
+| Guest order or Stripe IDs used as access proof | Critical | `/v1/payments/intent`, `/v1/orders/{id}/confirmation` | Private 256-bit checkout proof, 24-hour expiry, hash stored, POST body only | Hash persistence, expiry and checkout-flow PASS; HTTP integration and legacy compatibility pending | Old flow active |
+| Transfer without atomic ownership/QR revocation | Critical | `/v1/tickets/{id}/transfer`, check-in and validation | Owner-conditional update plus QR rotation; current QR compared during staff validation; owner-only detail response carries it; Gateway gate closed by default | Isolated PostgreSQL concurrency and old-QR rejection PASS; browser display pending | Vulnerable revision active |
+| Buyer check-in or refund/cancel state mutation | Critical if reachable | `/v1/tickets/check-in`, `/v1/tickets/validate`, ticket update/status; Stripe webhook | Event-scoped staff check for validate/check-in; generic update cannot set financial status; no direct refund/cancel RPC exists | Existing staff boundary and read-only validate tests PASS; HTTP path pending | Check-in boundary predates A5.1; general ticket update was exposed |
+| Hidden/draft inventory could be reserved via direct order call | High | `/v1/orders`, public event/type reads | Locked sale, visibility and status checks; filtered public reads | PostgreSQL sale and visibility tests PASS | Old flow active |
+| Price changed between inventory lookup and checkout lock | High | `/v1/orders` → Stripe amount | Read price, currency and tax under the inventory lock; reject currency other than MXN in this checkout | Isolated PostgreSQL stale-price test PASS | Old flow active |
+| Unbounded public webhook request body | Medium | `POST /v1/webhooks/stripe` | Bound body at 4 MiB before gRPC; preserve existing signature verification | Oversized-body test PASS | Old flow active |
+| Inactive user could list linked tickets | High | `/v1/tickets` | Resolve active DB buyer profile | Authorization unit PASS; HTTP path pending | Old flow active |
+| Any signed-in buyer could trigger expiry | Medium | `/v1/tickets/expire-reservations` | Superuser check | Negative handler test PASS | Old flow active |
+
+The checkout proof is purposely valid for only 24 hours. It is not a durable
+guest recovery mechanism. A5.4 must provide a separate identity-checked,
+single-use recovery route. Existing paid orders and tickets remain in
+PostgreSQL if the proof expires; a missing proof never triggers a second charge
+or an automatic ownership change.
+
+### Early security release decision
+
+An early security release is warranted because production revisions contain
+critical read and mutation flaws. It must be a coordinated, limited release
+of Gateway, Server, protobuf and Front: the public route contract and checkout
+proof must change together. Do not promote `latest`, run the general Compose
+workflow or restart unrelated containers. Before proposing the exact command
+sequence, finish compatibility tests, determine how existing pending checkouts
+are drained or reconciled, capture immutable image digests and compare the
+production database migration level. A backup and independent production
+authorization are required. Transfer must remain unavailable until the
+recipient can see the rotated QR. Rollback to the vulnerable revisions is not
+an acceptable default; prepare a corrected forward image for rollback.
+
+The initial security release must leave `ENABLE_TICKET_TRANSFERS` unset or
+`false`. Keep the gate closed until A5.3 implements and tests the recipient's
+browser view of the current QR. Do not interpret backend transfer tests as
+authorization to enable the public transfer action.
+
+The isolated order-price race test and the account/guest checkout and payment
+expiration regression tests passed together on 2026-12-08 against PostgreSQL
+18/PostGIS on `127.0.0.1:55440`. The guarded database was shut down afterward.
+No real Stripe call or buyer purchase was made.
+
+### Coordinated security-release preparation (no production change authorized)
+
+1. Review and publish the protobuf contract first. It adds `checkout_proof`
+   to order creation, intent and confirmation, changes confirmation to POST,
+   and adds an owner-only `qr_credential` field to individual ticket reads.
+   The local `go.work` file is a test convenience and must not be committed.
+2. Review migration 17 separately as A5.2 foundation: audit case-insensitive
+   account email duplicates and incomplete registered customer profiles
+   without changing them. Take and verify a current database backup before
+   any migration. The migration preserves guest order/ticket references.
+   A minimal A5.1 authorization patch should not require this migration.
+3. Review Server, Gateway and Front PRs against the exact production revisions
+   and update their protobuf module dependency to the reviewed commit. Obtain
+   CI results and immutable image digests; none are available for this local
+   working tree yet.
+4. At a separately authorized maintenance window, stop initiating new
+   checkouts, wait for active browser checkouts and Stripe webhook processing
+   to drain, and inspect pending orders/payment intents. Any legacy pending
+   order without a proof or unsettled payment is a STOP condition for the
+   cutover. Keep all existing rows; reconcile them without creating another
+   charge or changing ticket ownership.
+5. For a minimal A5.1 patch, apply no migration; replace only the
+   `osmi-server` container, the `osmi-gateway` container and the Front
+   deployment with verified pins. If review proves the registration foundation
+   inseparable, return for a distinct migration 17 assessment and approval.
+   Keep the A3 Email Worker digest, PostgreSQL service, Stripe settings, SES,
+   alarms and other containers unchanged. Leave ticket transfers disabled.
+6. Verify a new *simulated* guest and signed-in checkout through the changed
+   API, negative ownership tests, Stripe webhook signature checks and the
+   existing services' health. Production read-only checks can compare active
+   image IDs, migration version, pending order counts and gateway HTTP status
+   without creating a real charge. Any real-purchase verification would need
+   separate authorization; do not invent that PASS.
+7. If a stage fails, keep checkout in maintenance and repair forward with a
+   reviewed image. A blind rollback to the vulnerable Gateway/Server restores
+   unauthorized customer/ticket access. No database `down` or profile merge is
+   part of this plan.
+
+This procedure is not yet executable: PR review, CI, immutable digests,
+backup verification and the current production preflight are outstanding.
+It is presented now to ensure an early release does not silently expand the
+scope or break existing payments.
+
+### Equivalent endpoint inventory
+
+The protobuf HTTP routes and the unified gRPC handler were compared, including
+methods that the frontend does not currently call:
+
+| Surface | Required authority in local copy | Remaining check |
+| --- | --- | --- |
+| Login, refresh, registration, Stripe webhook | Dedicated credentials or Stripe signature; registration always customer | HTTP flow and fake Stripe callback |
+| Customer and user records, lists and stats | Linked active buyer for own record; superuser for management | Full path negative tests |
+| Public event/category/type reads | Published public event; manager for private event; hidden types omitted | HTTP and PostgreSQL read tests |
+| Event/category/type creation and event update | Approved organizer owner or superuser | Existing organizer client compatibility |
+| Order and payment intent/confirmation | Guest or linked buyer with private checkout proof | Pre-existing checkout compatibility, full path test |
+| Direct payment creation | Superuser only | No public client dependency |
+| Ticket read/list/transfer | Active linked buyer and per-ticket owner; transfer conditional | Recipient QR view before release |
+| Ticket update/stats/reservation expiry | Superuser; status-change route remains unimplemented | Negative tests for expiry and all mutations |
+| Standalone ticket reserve and legacy ID lists | Unimplemented after authentication | Confirm frontend uses CreateOrder and own ticket list |
+| Validate/check-in and event list for scanner | Staff, event manager or authorized organizer for that event | No buyer check-in in integrated path |
+| User deletion and ticket-type update/delete | Existing unimplemented methods | No client dependency |
+
+No public route should reach a customer profile, scanner mutation, ticket QR,
+transfer or management operation. Method and path matching must remain exact;
+adding a new protobuf route requires an explicit Gateway allowlist review.
+
+## A5.1 master-control crosswalk (2026-12-09)
+
+Source: `OSMI_A5_lista_maestra_reglas_y_pruebas.md`. Statuses describe the
+isolated local copy only; no control is marked as passed in production. The
+original control numbers remain unchanged. `Probado PASS local` means the
+named behavior was exercised, not that its entire end-to-end acceptance gate
+has passed. A5.1 remains **IN PROGRESS**.
+
+| Control | Status | Evidence and remaining limit |
+| --- | --- | --- |
+| A5.1.01 | Parcial | Every declared protobuf HTTP method/path is inventoried below and the anonymous Gateway boundary table passes. Authenticated route×role HTTP→Server matrix and current deployed exposure remain pending. |
+| A5.1.02 | Probado PASS local | Exact public method/path allowlist and negative Gateway route tests; integrated HTTP pass pending. |
+| A5.1.03 | Parcial | JWT tamper/revocation, trusted identity replacement and mTLS tests pass; full active-user/claim matrix across HTTP→Server pending. |
+| A5.1.04 | Parcial | Server ticket-owner negatives pass; individual read withholds QR from another buyer and superuser. Code/legacy full path pending. |
+| A5.1.05 | Parcial | Active linked buyer list check and legacy list denial tested; complete filters/pagination and integrated path pending. |
+| A5.1.06 | Parcial | Customer management and cross-buyer profile negatives pass; exhaustive field minimization and HTTP paths pending. |
+| A5.1.07 | Parcial | Generic ticket update guarded; financial status cannot be set there. All attendee mutations and paid/refund transitions need integrated matrix. |
+| A5.1.08 | Parcial | Expiry requires admin; unsupported cancel/refund/status RPCs identified. All equivalent methods and payment-state paths need final negative matrix. |
+| A5.1.09 | Probado PASS local | Sender derived from authenticated owner, target checked and transfer gated off by default; negative owner test passes. Public transfer remains disabled. |
+| A5.1.10 | Probado PASS local | Isolated PostgreSQL competing transfers yield at most one success with one owner. |
+| A5.1.11 | Probado PASS local | PostgreSQL transfer rotates current QR; old QR rejected, current QR accepted, and unchanged tickets retain valid QR. Full HTTP scanner path pending. |
+| A5.1.12 | Parcial | Validate is read-only and event-scoped; check-in atomic and event-scoped in isolated tests. Browser/customer-to-staff integrated path pending. |
+| A5.1.13 | Parcial | Active approved organizer/event ownership checks and buyer-negative tests pass; cross-event HTTP matrix pending. |
+| A5.1.14 | Implementado | Front admin gate queries backend role rather than trusting decoded claims; TypeScript passes, browser/API tamper test pending. |
+| A5.1.15 | Parcial | Isolated PostgreSQL event visibility and hidden ticket type tests pass. A public type read can still describe an active type on a visible but no longer sellable event; decide catalog behavior and test all ID/filter paths. Checkout itself rejects such sales. |
+| A5.1.16 | Probado PASS local | Sellability checked inside inventory lock; direct hidden/draft order denied without stock change. Real concurrent price edit also passed; see additions below. |
+| A5.1.17 | Probado PASS local | Standalone reserve denied; CreateOrder still reserves under lock and stock race tests pass. |
+| A5.1.18 | Parcial | Private proof gates intent/confirmation, registered owner exception scoped to current DB link; historical pending Stripe cutover and full HTTP flow pending. |
+| A5.1.19 | Probado PASS local | 256-bit proof distinct from IDs; only hash persisted; wrong order/intent proof tests pass. |
+| A5.1.20 | Parcial | POST body and tab session storage avoid URL persistence; 24h guest expiry and registered historical access tested. Same-tab completed reference survives reload in a unit test. Multiple tabs/log/analytics audit and lost-proof recovery remain pending. |
+| A5.1.21 | Parcial | Stripe/expiry races and paid-order idempotency tests pass in isolation. Completed reference can be reused after same-tab reload without order creation; browser double-click, pending payment and server-busy end-to-end matrix pending. |
+| A5.1.22 | Parcial | Existing signed webhook and concurrent duplicate-event fulfillment tests; oversized body rejected before forwarding. Complete invalid-signature/refund/pending integrated matrix pending. |
+| A5.1.23 | Parcial | Private responses use no-store; generic front API errors; QR omitted from list/transfer. Registration still distinguishes an existing account by status/message; safe non-enumerating registration design and full log/telemetry audit pending. |
+| A5.1.24 | Parcial | Legacy reserve/list and unsupported operations identified; all declared routes have an anonymous Gateway negative table. Authenticated equivalent route×role full-path tests remain pending. |
+| A5.1.25 | Parcial | Critical production revisions and limited early release plan documented; split PRs, CI, immutable digests, current production preflight and authorization pending. |
+
+Additional findings do not renumber the 25 original controls:
+
+| Addition | Finding | Local result | Production state |
+| --- | --- | --- | --- |
+| A5.1.16.a | A ticket price could change between preliminary lookup and locked reservation, causing a stale Stripe amount. | Corrected to read price/currency/tax under the lock. `TestConcurrentPriceEditUsesCommittedLockedPriceIntegration` observed the lock wait and verified committed price in order, ticket and line item: PASS. | Old revision remains active per last supplied image ID. |
+| A5.1.16.b | Repeating one ticket type in order items could bypass its per-order cap. | Duplicate type rejected; isolated integration test PASS. | Old revision remains active per last supplied image ID. |
+| A5.1.22.a | Public Stripe webhook body had no explicit bound before gRPC. | 4 MiB bound and HTTP 413 negative test PASS; signature check remains Server-side. | Old revision remains active per last supplied image ID. |
+| A5.1.23.a | Shared caches could retain private ticket/QR responses. | Gateway `private, no-store` and catalog regression test PASS. | Not deployed. |
+| A5.1.04.a | Superuser ticket detail could unnecessarily expose the buyer's current QR. | Corrected in local handler; owner gets QR, superuser gets metadata only. `TestPrivateTicketEndpointsEnforceOwnership`: PASS on 2026-12-09. | Not deployed. |
+| A5.1.23.b | Event creation logged the complete request, DTO and response; login returned raw authentication errors, and user update logged a name. | These direct exposures were removed locally; customer, user, event and ticket handlers now use generic client errors for audited paths. Targeted handler tests PASS 2026-12-09. Other handlers and telemetry still need redaction audit, so .23 remains partial. | Old revisions active. |
+| A5.1.23.c | Public registration's `AlreadyExists` response can reveal whether an email has an account. | No safe generic acceptance/email verification flow exists yet; retain as a known unresolved privacy control rather than disguising the response with a different error code. | Old registration behavior active. |
+
+### A5.1 test matrix
+
+| Component | Negative | Integration | Concurrency | Outstanding gate |
+| --- | --- | --- | --- | --- |
+| Gateway | Exact public route/method allowlist across every declared protobuf HTTP route, JWT tamper/revocation, transfer gate, private no-store, oversized webhook: PASS local | HTTP identity through mTLS: PASS local | Not applicable to Gateway state; backend races below | Authenticated route×role matrix against assembled stack. |
+| Server | Cross-buyer ticket/customer/user, organizer writes, expiry, order/intent mismatch: PASS local | Buyer DB link, owner-only QR after transfer and paid checkout service paths: PASS local | Transfer and webhook/fulfillment races: PASS local | Full HTTP→gRPC→DB matrix and all equivalent handlers. |
+| Protobuf | No direct runtime authorization; new fields and POST confirmation contract generated | Go builds with local generated contract: PASS local | Not applicable | Review committed version compatibility across exact Gateway/Server/Front builds and CI. |
+| Front | Generic API error and server-backed admin code implemented; TypeScript, checkout-flow and completed-reference tests: PASS local | Browser login, guest Stripe return, owner QR and admin tamper: PENDING | Same-tab completed-reference reload helper: PASS; two tabs/double-click/browser reload: PENDING | Verify real assembled UI/API flow without a production charge. |
+| PostgreSQL 18/PostGIS isolated | Guest proof hash, hidden inventory, cross-owner/old QR denial: PASS local | Registered historical owner after proof expiry, recipient gets rotated QR, paid-order state: PASS local | Real price edit row-lock test, competing transfer, inventory, payment/expiry and duplicate webhook tests: PASS local | Confirm current production schema and pending legacy checkouts via read-only preflight. |
+
+The 24-hour proof is a short-lived checkout capability, not long-term guest
+recovery. Stripe can still complete and persist payment/tickets after a browser
+loses it; the guest cannot see that order through identifiers alone. A5.4 must
+provide verified recovery. Orders already linked to an active buyer can be
+read by that buyer even if the historical order has no proof or its proof has
+expired. No email-only ownership inference is permitted. Any pre-cutover
+unlinked pending order or unsettled Stripe intent without a proof is a release
+STOP condition requiring case-by-case reconciliation, not a forced migration.
+
+### Diff and dependency review for an early A5.1 patch
+
+The five isolated worktrees have uncommitted changes. `git diff --check` with
+CRLF-aware whitespace reported no patch whitespace error in Gateway,
+Protobuf, Front or DB on 2026-12-09. The file-level diff inventory and
+selected implementation hunks found these dependency boundaries; a complete
+line-by-line review of every modified and untracked file remains a release
+gate:
+
+| Component | Essential to close the confirmed A5.1 exposure | Secondary work to split or explicitly justify |
+| --- | --- | --- |
+| Protobuf | POST confirmation with private proof; intent proof; owner-only QR field; generated Go/Gateway bindings together | Local `go.work` is only for tests and must not ship. |
+| Gateway | Exact public route allowlist, validated identity, private no-store, transfer gate default closed, bounded Stripe webhook | No general Compose or routing refactor. |
+| Server | DB-backed owner/role checks, proof validation, disabled standalone reserve, sellability/locked price, transfer QR rotation, safe responses | Registration profile creation and guest account reconciliation code share this worktree; separate and review against A5.2 foundation before an early patch. |
+| Front | Private checkout proof, safe Stripe return, server-backed admin gate, scanner permission, generic API errors | Login/register/dashboard visual changes and Hero/Footer belong to account/panel work; keep out of a minimal security patch unless a functional dependency is demonstrated. |
+| DB | No A5.1 authorization schema migration is required for proof hash in existing order metadata | Migration 17 for guest/account email uniqueness belongs to A5.2 foundation; do not apply automatically with a minimal A5.1 patch. |
+
+No PR, approved CI result, immutable release digest or current production
+preflight exists for these local edits. A minimal early release must first be
+split into reviewed commits, build all four interdependent components, run
+negative and checkout integration tests against those exact commits, verify a
+current backup and pending legacy payments, and obtain independent production
+authorization. The current uncommitted worktree is not an installable patch.
+
+### Declared HTTP/gRPC route and authority inventory
+
+Derived from every `google.api.http` route in the local protobuf contract and
+the unified Server handler. `Public` means no JWT at Gateway; the Server
+still checks the named proof or signature. Each row needs a negative
+HTTP→mTLS→Server test before controls .01 and .24 can be PASS. The separate
+legacy HTTP ticket handler exists in source but has no `cmd/main.go`
+registration; confirm this again in the final binary review.
+
+| Method | Path | Required local authority or state |
+| --- | --- | --- |
+| POST | `/v1/payments/intent` | Public; guest proof or active linked order owner |
+| POST | `/v1/payments` | Superuser; legacy direct payment route |
+| POST | `/v1/webhooks/stripe` | Public; Stripe signature in Server; dedicated HTTP handler |
+| GET | `/v1/health` | JWT under current Gateway allowlist; `/health` direct probe is public |
+| POST | `/v1/orders` | Public guest or signed-in buyer; sellable stock checked under lock |
+| POST | `/v1/orders/{order_id}/confirmation` | Public; guest proof or active linked owner; exact Stripe intent checked |
+| POST | `/v1/auth/login` | Public credentials |
+| POST | `/v1/auth/logout` | Authenticated session |
+| POST | `/v1/auth/refresh` | Public endpoint with valid refresh credential |
+| POST | `/v1/users` | Public registration, fixed customer role |
+| GET | `/v1/users/{user_id}` | Same active user or superuser |
+| PATCH | `/v1/users/{user_id}` | Same active user or superuser; limited profile fields |
+| DELETE | `/v1/users/{user_id}` | Unimplemented |
+| GET | `/v1/users` | Superuser |
+| POST | `/v1/customers` | Superuser |
+| GET | `/v1/customers/{public_id}` | Active linked owner or superuser |
+| PATCH | `/v1/customers/{public_id}` | Superuser |
+| GET | `/v1/customers` | Superuser |
+| GET | `/v1/customers/stats` | Superuser |
+| GET | `/v1/customers/{public_id}/tickets` | Authenticated then unimplemented |
+| POST | `/v1/events` | Approved organizer or superuser |
+| GET | `/v1/events/{public_id}` | Public visible event or authorized manager |
+| GET | `/v1/events` | Public visible list; organizer filter requires authorization |
+| PATCH | `/v1/events/{public_id}` | Approved event manager or superuser |
+| POST | `/v1/categories` | Approved event manager or superuser |
+| GET | `/v1/events/{public_id}/categories` | Public visible event or manager |
+| POST | `/v1/ticket-types` | Approved event manager or superuser |
+| GET | `/v1/ticket-types/{id}` | Public visible active type or manager; sale window/status is enforced at checkout |
+| GET | `/v1/ticket-types` | Public event-scoped list with `event_id`; unscoped list requires superuser |
+| PATCH | `/v1/ticket-types/{id}` | Unimplemented |
+| DELETE | `/v1/ticket-types/{id}` | Unimplemented |
+| GET | `/v1/check-in/events` | Active authorized scanner/operator |
+| POST | `/v1/tickets/validate` | Active staff/operator scoped to event; read-only |
+| POST | `/v1/tickets/reserve` | Unimplemented; order checkout is reserve path |
+| POST | `/v1/tickets/check-in` | Active staff/operator scoped to event; atomic consumption |
+| POST | `/v1/tickets/{ticket_id}/transfer` | Owner and eligible recipient; Gateway disabled by default |
+| GET | `/v1/tickets` | Active buyer, DB-linked own customer; no QR in list |
+| GET | `/v1/users/{user_id}/tickets` | Authenticated then unimplemented |
+| PATCH | `/v1/tickets/{ticket_id}/status` | Unimplemented |
+| PATCH | `/v1/tickets/{ticket_id}` | Superuser; no financial status change |
+| GET | `/v1/tickets/{id}` | Active owner or superuser for metadata; QR only to owner |
+| GET | `/v1/tickets/stats/{event_id}` | Superuser |
+| POST | `/v1/tickets/expire-reservations` | Superuser |
+
+This is an implementation inventory, not a completed HTTP test matrix. Test
+precedence between static and variable routes such as `/v1/customers/stats`
+and `/v1/tickets/validate`, and verify no legacy path bypasses the Gateway.
+Missing HTTP negative cases keep .01 and .24 **partial**.

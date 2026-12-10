@@ -518,6 +518,9 @@ func (r *EventRepository) Delete(ctx context.Context, id int64) error {
 // List devuelve eventos con filtros
 func (r *EventRepository) List(ctx context.Context, filter map[string]interface{}, limit, offset int) ([]*entities.Event, int64, error) {
 	where := []string{"1=1"}
+	if filter["public_only"] == true {
+		where = append(where, "visibility='public' AND status NOT IN ('draft','scheduled','archived')")
+	}
 	args := pgx.NamedArgs{}
 	argPos := 1
 
@@ -527,8 +530,13 @@ func (r *EventRepository) List(ctx context.Context, filter map[string]interface{
 		argPos++
 	}
 	if val, ok := filter["organizer_id"]; ok {
-		where = append(where, fmt.Sprintf("organizer_id = @org_%d", argPos))
+		where = append(where, fmt.Sprintf("organizer_id = (SELECT id FROM ticketing.organizers WHERE public_uuid::text = @org_%d)", argPos))
 		args[fmt.Sprintf("org_%d", argPos)] = val
+		argPos++
+	}
+	if val, ok := filter["organizer_id_numeric"]; ok {
+		where = append(where, fmt.Sprintf("organizer_id = @org_num_%d", argPos))
+		args[fmt.Sprintf("org_num_%d", argPos)] = val
 		argPos++
 	}
 	if val, ok := filter["status"]; ok {
@@ -688,7 +696,7 @@ func (r *EventRepository) List(ctx context.Context, filter map[string]interface{
 // ListByOrganizer lista eventos de un organizador
 func (r *EventRepository) ListByOrganizer(ctx context.Context, organizerID int64, limit, offset int) ([]*entities.Event, int64, error) {
 	filter := map[string]interface{}{
-		"organizer_id": organizerID,
+		"organizer_id_numeric": organizerID,
 	}
 	return r.List(ctx, filter, limit, offset)
 }

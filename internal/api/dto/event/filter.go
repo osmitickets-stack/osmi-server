@@ -3,6 +3,7 @@ package event
 
 // EventFilter para listar eventos
 type EventFilter struct {
+	PublicOnly bool `json:"-"`
 	Search      string   `json:"search,omitempty"`
 	OrganizerID *string  `json:"organizer_id,omitempty" validate:"omitempty,uuid4"`
 	CategoryID  *string  `json:"category_id,omitempty" validate:"omitempty,uuid4"`

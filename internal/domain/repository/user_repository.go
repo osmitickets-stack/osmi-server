@@ -102,6 +102,12 @@ type UserRepository interface {
 	List(ctx context.Context, limit, offset int) ([]*entities.User, int64, error)
 }
 
+// CustomerRegistrationRepository persists a public account and its buyer profile
+// in one database transaction. A failed profile insert must roll back the user.
+type CustomerRegistrationRepository interface {
+	CreateCustomerAccount(ctx context.Context, user *entities.User, customer *entities.Customer) error
+}
+
 // UserStats representa estadísticas agregadas de usuarios
 type UserStats struct {
 	TotalUsers         int64 `json:"total_users"`

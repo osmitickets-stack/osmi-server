@@ -54,6 +54,36 @@ func TestTicketCredentialRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFreshTicketCredentialRotatesWithoutChangingTicketIdentity(t *testing.T) {
+	service := newTestTicketCredentialService(t)
+	ticketID := uuid.New().String()
+	old, err := service.Sign(ticketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.SignFresh(ticketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.SignFresh(ticketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old == first || first == second {
+		t.Fatal("credential rotation reused a QR")
+	}
+	for _, credential := range []string{old, first, second} {
+		if id, err := service.Verify(credential); err != nil || id != ticketID {
+			t.Fatalf("credential verification: %v", err)
+		}
+	}
+	parts := strings.Split(first, ".")
+	parts[3] = base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+	if _, err := service.Verify(strings.Join(parts, ".")); !errors.Is(err, ErrInvalidTicketCredential) {
+		t.Fatalf("tampered nonce accepted: %v", err)
+	}
+}
+
 func TestTicketCredentialRejectsTamperedTicketID(t *testing.T) {
 	service := newTestTicketCredentialService(t)
 
@@ -134,7 +164,7 @@ func TestTicketCredentialRejectsUnknownVersion(t *testing.T) {
 	credential = strings.Replace(
 		credential,
 		"OSMI1.",
-		"OSMI2.",
+		"OSMI3.",
 		1,
 	)
 
