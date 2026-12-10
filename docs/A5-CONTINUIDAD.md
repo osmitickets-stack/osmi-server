@@ -28,30 +28,30 @@ Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` 
 
 | Control | Estado | Evidencia o bloqueo principal |
 | --- | --- | --- |
-| A5.1.01 | Parcial | Inventario de rutas y prueba de anónimo; 26 casos GET privados y descubrimiento de eventos por rol pasaron en stack aislado. Faltan métodos de escritura/pagos y matriz completa. |
+| A5.1.01 | Parcial | Inventario y anónimo; 26 GET privados, 23 escrituras rechazadas y descubrimiento por rol pasaron en stack aislado. Faltan escrituras permitidas/pagos y matriz completa. |
 | A5.1.02 | PASS local | Allowlist exacta por método/ruta y negativos Gateway; falta verificación productiva. |
 | A5.1.03 | Parcial | JWT, revocación, cabeceras y mTLS unitarios; comprador A/B, staff A, organizador A, admin, claims falsos e inactivo pasan en lectura integrada. Falta matriz completa. |
 | A5.1.04 | Parcial | Dueño ve QR en stack; B, staff y organizador reciben 404; admin ve metadatos sin QR. Falta mutación/transferencia integrada. |
 | A5.1.05 | Parcial | Lista propia integrada y alias heredados 501 pasan; faltan filtros, paginación y dueño transferido. |
 | A5.1.06 | Parcial | Perfil usuario/cliente y lista de clientes por comprador, staff, organizador y admin pasan; faltan mutaciones y minimización exhaustiva. |
-| A5.1.07 | Parcial | Mutación genérica restringida; faltan transiciones financieras y asistentes en matriz. |
-| A5.1.08 | Parcial | Expiración exige admin; rutas cancel/refund/status heredadas identificadas, matriz incompleta. |
+| A5.1.07 | Parcial | PATCH ticket rechazó comprador/staff/organizador y estado financiero incluso para admin; ticket/stock intacto. Faltan mutaciones permitidas. |
+| A5.1.08 | Parcial | Ruta HTTP de expiración devuelve 501 a usuarios autenticados y 401 a invitado; el guard admin del servicio no es accesible allí. Exigirlo si se implementa. Faltan rutas de pago/estado. |
 | A5.1.09 | PASS local | Remitente derivado de actor, receptor validado; transferencia pública cerrada. |
 | A5.1.10 | PASS local | Dos transferencias concurrentes en PostgreSQL, una ganadora. |
 | A5.1.11 | PASS local | QR anterior inválido, QR nuevo válido, boleto ajeno intacto en prueba aislada. |
 | A5.1.12 | Parcial | Validación de solo lectura y check-in atómico por evento probados; descubrimiento HTTP de evento A/B por rol pasa. Falta flujo HTTP de validar/consumir QR. |
-| A5.1.13 | Parcial | Staff y organizador aprobados solo ven su evento A; admin ve A/B en descubrimiento HTTP. Faltan escrituras entre eventos. |
+| A5.1.13 | Parcial | Staff/organizador solo ven A, admin A/B; PATCH de B rechazado para comprador/staff A/organizador A y evento intacto. Falta escritura positiva y revocación integrada. |
 | A5.1.14 | Implementado | Front consulta rol actual en backend; falta navegador y sesión manipulada. |
 | A5.1.15 | Parcial | Visibilidad pública aislada; tipo activo de evento visible pero sin venta abierta aún requiere decisión y prueba. |
 | A5.1.16 | PASS local | Venta dentro de lock; precio editado concurrentemente y límite por tipo repetido probados. |
-| A5.1.17 | PASS local | Reserva independiente denegada; CreateOrder conserva reserva atómica. |
+| A5.1.17 | PASS local | Reserva independiente 501 para comprador/admin, 401 invitado; inventario intacto. CreateOrder conserva reserva atómica. |
 | A5.1.18 | Parcial | Prueba privada de orden/intent/confirmación; falta integración y corte de pedidos pendientes antiguos. |
 | A5.1.19 | PASS local | Prueba aleatoria de 256 bits, hash persistido; IDs solos no prueban posesión. |
 | A5.1.20 | Parcial | Secreto en POST/sessionStorage y caducidad de 24 h; faltan dos pestañas, logs y recuperación A5.4. |
 | A5.1.21 | Parcial | Carreras Stripe/expiry y reuso aislados; falta navegador con retorno, recarga y doble clic. |
 | A5.1.22 | Parcial | Webhook firmado e idempotencia aislada; límite 4 MiB probado; falta matriz integrada completa. |
 | A5.1.23 | Parcial | No-store y varios errores/logs corregidos; registro aún enumera correo existente. |
-| A5.1.24 | Parcial | Rutas heredadas inventariadas; los alias de boletos por user/customer ID dan 501 en stack local. Faltan equivalentes de escritura/pago. |
+| A5.1.24 | Parcial | Alias de boletos y reserva aislada 501; transferencia apagada 503 en stack local. Faltan equivalentes de escritura/pago. |
 | A5.1.25 | Parcial | Parche temprano planteado, sin PR, CI de commits finales, digests ni preflight productivo. |
 
 No hay PASS global de A5.1. Las mejoras adicionales se registran como subítems, sin renumerar: A5.1.16.a precio bajo lock, .16.b límite con tipo repetido, .22.a tamaño de webhook, .23.a caché privada, .04.a QR solo al dueño y .23.b redacción de errores/logs. La existencia de cuenta revelada por registro es A5.1.23.c y sigue abierta.
@@ -94,7 +94,7 @@ Es razonable priorizar un parche porque las revisiones productivas reportadas co
 
 1. El propietario autorizó deshabilitar solamente las dos reglas de entrada para el ejecutable temporal antiguo `a5-server-test.exe`. TCP `23F879C3-3DD8-4B12-9A9A-85CE30824D83` y UDP `DAA3829E-B7A3-42B5-B927-3F4C6E1E682E` se verificaron `Enabled=False`; ninguna otra regla ni Defender Firewall cambió. No atribuir a esto los avisos de interrupción de Codex: no hay prueba causal. No volver a ejecutar el binario antiguo.
 2. El test local `TestA5RegistrationAuthorizationLiveStackIntegration` pasó el 10 de diciembre con 26 casos privados de método GET/ruta/rol, descubrimiento de eventos para comprador, staff A, organizador A y admin, QR solo del propietario, alias heredados cerrados, claims falsos e inactivo. Corre en 127.0.0.1 con mTLS y PostgreSQL 18/PostGIS guardado, sin Stripe/SES. Sus filas nuevas se limpiaron; el recuento posterior siguió en 4 usuarios A5, 1 evento A5 y 0 asignaciones staff antiguas. El primer intento ampliado falló por supuestos del test sobre un evento sintético previo y un campo QR vacío; el segundo encontró HTTP 429 del limitador real; la versión final respeta 10/s y pasó sin desactivar el control. Los residuos **anteriores** permanecen en la base aislada.
-3. Completar método × ruta × rol para escrituras y pagos, check-in/validación de credencial por HTTP y rutas equivalentes. El limitador usa `X-Forwarded-For` sin verificar un proxy confiable: registrar como A5.1.23.d pendiente de revisión/corrección local antes del parche temprano. No elevar ningún control parcial a PASS global.
+3. La segunda unidad integrada del 10 de diciembre añadió 23 escrituras rechazadas por método/ruta/rol: PATCH boleto/cliente/evento, reserva independiente, transferencia apagada y expiración. `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1` terminó PASS y confirmó boleto, evento e inventario intactos. El primer intento de esta unidad fue FAIL por esperar 403 en expiración: el handler activo devuelve 501 a todos los autenticados; se corrigió la expectativa y se documentó el límite, sin habilitar la ruta. Completar ahora escrituras permitidas con estado antes/después, pagos, check-in/validación de QR por HTTP y rutas equivalentes. El limitador usa `X-Forwarded-For` sin verificar un proxy confiable: A5.1.23.d sigue pendiente de revisión/corrección local. No elevar ningún control parcial a PASS global.
 4. Probar Front/Stripe simulado: retorno, recarga, dos pestañas, doble clic, pago pendiente/histórico sin prueba, confidencialidad y compatibilidad; auditar endpoints equivalentes y logs. Resolver catálogo de evento visible con venta cerrada y la enumeración de correos con decisión de alcance A5.1/A5.2.
 5. Revisar diff completo, separar parche temprano mínimo y fundación A5.2, revisar compatibilidad de contratos/CI, preparar PR/digests/backup/reversión y pedir autorización independiente **antes** de cualquier cambio productivo.
 
