@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -198,7 +199,9 @@ func main() {
 }
 
 func startServer(handler *handlersgrpc.Handler, port string, server *grpc.Server) {
-	address := ":" + port
+	// Empty host preserves the existing production address; isolated tests set
+	// OSMI_GRPC_BIND_HOST to 127.0.0.1.
+	address := net.JoinHostPort(os.Getenv("OSMI_GRPC_BIND_HOST"), port)
 
 	pb.RegisterOsmiServiceServer(server, handler)
 
@@ -217,8 +220,11 @@ func startServer(handler *handlersgrpc.Handler, port string, server *grpc.Server
 			w.Write([]byte(`{"status":"healthy","service":"osmi-server"}`))
 		})
 
-		log.Printf("Health check en :%s/health", "8081")
-		http.ListenAndServe(":8081", nil)
+		// An optional bind host keeps isolated tests on loopback. Empty retains
+		// the existing production listen address.
+		healthAddress := net.JoinHostPort(os.Getenv("OSMI_HEALTH_BIND_HOST"), "8081")
+		log.Printf("Health check en %s/health", healthAddress)
+		http.ListenAndServe(healthAddress, nil)
 	}()
 
 	lis, err := net.Listen("tcp", address)
