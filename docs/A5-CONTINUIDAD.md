@@ -6,7 +6,21 @@
 
 OSMI Tickets vende y entrega boletos con compra registrada o invitada. El recorrido incluye Front en Next.js, HTTP Gateway, gRPC Server, PostgreSQL/PostGIS, Stripe para pagos y un Email Worker separado. A1–A4 se cerraron antes de este trabajo. **A5 está en desarrollo** y mantiene este orden: A5.1 seguridad de datos y endpoints; A5.2 cuentas y permisos; A5.3 panel «Mis boletos» y QR; A5.4 recuperación de invitados; A5.5 correo incorrecto y reclamaciones; A5.6 pruebas integradas; A5.7 verificación productiva. No empezar A5.2 hasta cerrar A5.1 o documentar expresamente su bloqueo.
 
-Las cinco copias de trabajo están en `C:\Users\RescateLocal\Downloads\OSMI-A5-Work\{osmi-server,osmi-gateway,osmi-protobuf,osmi-db,osmi-front}`. Bases locales antes de guardar continuidad: Server `fe4ee2d30c23`, Gateway `9066a8a35ebe`, Protobuf `b48b3f74f77d`, DB `58601f0c7ade`, Front `bb3083f03a07`. El Front estaba en `fix/a5-registration-errors`; las otras cuatro copias estaban en `main`. Verificar los commits de continuidad y el estado remoto al retomar; no inferir que producción cambió al guardar estas ramas.
+Las cinco copias de trabajo están en `C:\Users\RescateLocal\Downloads\OSMI-A5-Work\{osmi-server,osmi-gateway,osmi-protobuf,osmi-db,osmi-front}`. Bases locales antes de guardar continuidad: Server `fe4ee2d30c23`, Gateway `9066a8a35ebe`, Protobuf `b48b3f74f77d`, DB `58601f0c7ade`, Front `bb3083f03a07`. El Front estaba en `fix/a5-registration-errors`; las otras cuatro copias estaban en `main`. No inferir que producción cambió al guardar estas ramas.
+
+### Corte Git de continuidad
+
+Todos los repositorios quedaron en `wip/a5-1-continuidad-20261209`, con commit WIP y rama del mismo nombre subida a `origin`. El commit de Server recibió esta actualización documental posterior a la tabla: consultar `git rev-parse HEAD` para el SHA final.
+
+| Repositorio | Commit WIP del primer corte | Estado |
+| --- | --- | --- |
+| osmi-protobuf | `3af3b04bf57dc33f0267e6a6429775ece1008187` | Push confirmado; solo `go.work` local sin seguimiento. |
+| osmi-db | `214ee04dd613c1072670375ee5754268c14d4a8c` | Push confirmado; árbol limpio. |
+| osmi-server | `871d00963275cae3088fd874e16c5e89d1ff30cd` | Push confirmado antes de esta actualización documental; verificar HEAD. |
+| osmi-gateway | `49ba2fd115ad88c705c1d652aca1e4a93bcb95c5` | Push confirmado; test integrado WIP/FAIL incluido. |
+| osmi-front | `325524c41143fe751875ada958abc03675b1d76d` | Push confirmado; árbol limpio. |
+
+Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` o `workflow_dispatch`; los despliegues productivos requieren disparo manual. Front no tiene workflow GitHub local; Vercel creó automáticamente una **vista previa** desde la rama WIP. Una consulta posterior a Vercel confirmó que los despliegues marcados `production` siguen asociados a `main`, incluido `bb3083f` como el más reciente. No se abrió PR ni se ejecutó CI de los commits finales, merge, release o despliegue productivo.
 
 ## 25 controles A5.1 (copia fiel del estado anterior)
 
@@ -66,7 +80,7 @@ Para reproducir **cuando se retome desarrollo**, después de corregir el teardow
 
 Últimas revisiones productivas informadas por el propietario (7 de diciembre): Gateway `d7ec28312061476a1ea9e006a67184d9d6fcd7bd`, Server `0daa297005f508b9c5d99bb3c9bba524b6744143`; Front reportado `bb3083f`. Esas revisiones conservan exposiciones críticas previas en rutas de clientes/boletos/reserva y en prueba insuficiente de confirmación. **No se ha hecho preflight productivo actual ni desplegado A5**. El Email Worker A3, SES API, Stripe, inventario, compras y servicios productivos no se tocaron en este trabajo.
 
-La prueba privada de checkout de invitado dura 24 horas; no es recuperación duradera. Su expiración no elimina pago, orden ni boleto. Un comprador activo enlazado en DB puede consultar su orden histórica propia aunque no tenga prueba nueva; un invitado sin prueba no obtiene datos solo con pedido, email o ID Stripe. La recuperación de ese invitado corresponde a A5.4. El registro público todavía diferencia un correo existente (`AlreadyExists`): privacidad/enumeração abierta; no afirmar que un cambio de texto resuelve el canal. Transferencias deben permanecer apagadas hasta que A5.3 muestre al receptor el QR vigente. Consultar QR no debe consumirlo. Aun con pruebas locales, las carreras y el corte de Stripe requieren prueba de compatibilidad de los commits finales.
+La prueba privada de checkout de invitado dura 24 horas; no es recuperación duradera. Su expiración no elimina pago, orden ni boleto. Un comprador activo enlazado en DB puede consultar su orden histórica propia aunque no tenga prueba nueva; un invitado sin prueba no obtiene datos solo con pedido, email o ID Stripe. La recuperación de ese invitado corresponde a A5.4. El registro público todavía diferencia un correo existente (`AlreadyExists`): riesgo de enumeración abierto; no afirmar que un cambio de texto resuelve el canal. Transferencias deben permanecer apagadas hasta que A5.3 muestre al receptor el QR vigente. Consultar QR no debe consumirlo. Aun con pruebas locales, las carreras y el corte de Stripe requieren prueba de compatibilidad de los commits finales.
 
 Clasificación de datos: (1) fixtures del PostgreSQL local son sintéticos, recreables y pueden limpiarse **solo en el entorno guardado** al retomar; (2) cuentas/pedidos/boletos antiguos de demostración en producción podrían archivarse después de auditoría de dependencias y aprobación, sin adjudicación automática por email; (3) pagos Stripe reales, registros financieros, compradores legítimos, credenciales vigentes y trazabilidad se conservan. No borrar ni migrar la base productiva para acomodar datos ficticios. La depuración de demostración se planifica por separado.
 
