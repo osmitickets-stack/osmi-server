@@ -28,19 +28,19 @@ Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` 
 
 | Control | Estado | Evidencia o bloqueo principal |
 | --- | --- | --- |
-| A5.1.01 | Parcial | Inventario de rutas y prueba de anónimo; falta matriz completa método × rol integrada. |
+| A5.1.01 | Parcial | Inventario de rutas y prueba de anónimo; 26 casos GET privados y descubrimiento de eventos por rol pasaron en stack aislado. Faltan métodos de escritura/pagos y matriz completa. |
 | A5.1.02 | PASS local | Allowlist exacta por método/ruta y negativos Gateway; falta verificación productiva. |
-| A5.1.03 | Parcial | JWT, revocación, cabeceras y mTLS unitarios; falta matriz integrada completa. |
-| A5.1.04 | Parcial | Negativos de dueño de ticket y QR en handler; falta cobertura integrada terminada y rutas equivalentes. |
-| A5.1.05 | Parcial | Lista propia y ruta heredada denegada; faltan filtros, paginación y stack completo. |
-| A5.1.06 | Parcial | Negativos de perfil; faltan todas las rutas y minimización de campos. |
+| A5.1.03 | Parcial | JWT, revocación, cabeceras y mTLS unitarios; comprador A/B, staff A, organizador A, admin, claims falsos e inactivo pasan en lectura integrada. Falta matriz completa. |
+| A5.1.04 | Parcial | Dueño ve QR en stack; B, staff y organizador reciben 404; admin ve metadatos sin QR. Falta mutación/transferencia integrada. |
+| A5.1.05 | Parcial | Lista propia integrada y alias heredados 501 pasan; faltan filtros, paginación y dueño transferido. |
+| A5.1.06 | Parcial | Perfil usuario/cliente y lista de clientes por comprador, staff, organizador y admin pasan; faltan mutaciones y minimización exhaustiva. |
 | A5.1.07 | Parcial | Mutación genérica restringida; faltan transiciones financieras y asistentes en matriz. |
 | A5.1.08 | Parcial | Expiración exige admin; rutas cancel/refund/status heredadas identificadas, matriz incompleta. |
 | A5.1.09 | PASS local | Remitente derivado de actor, receptor validado; transferencia pública cerrada. |
 | A5.1.10 | PASS local | Dos transferencias concurrentes en PostgreSQL, una ganadora. |
 | A5.1.11 | PASS local | QR anterior inválido, QR nuevo válido, boleto ajeno intacto en prueba aislada. |
-| A5.1.12 | Parcial | Validación de solo lectura y check-in atómico por evento probados; falta flujo HTTP/cliente. |
-| A5.1.13 | Parcial | Reglas organizador/evento en servicios; falta matriz HTTP entre eventos. |
+| A5.1.12 | Parcial | Validación de solo lectura y check-in atómico por evento probados; descubrimiento HTTP de evento A/B por rol pasa. Falta flujo HTTP de validar/consumir QR. |
+| A5.1.13 | Parcial | Staff y organizador aprobados solo ven su evento A; admin ve A/B en descubrimiento HTTP. Faltan escrituras entre eventos. |
 | A5.1.14 | Implementado | Front consulta rol actual en backend; falta navegador y sesión manipulada. |
 | A5.1.15 | Parcial | Visibilidad pública aislada; tipo activo de evento visible pero sin venta abierta aún requiere decisión y prueba. |
 | A5.1.16 | PASS local | Venta dentro de lock; precio editado concurrentemente y límite por tipo repetido probados. |
@@ -51,7 +51,7 @@ Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` 
 | A5.1.21 | Parcial | Carreras Stripe/expiry y reuso aislados; falta navegador con retorno, recarga y doble clic. |
 | A5.1.22 | Parcial | Webhook firmado e idempotencia aislada; límite 4 MiB probado; falta matriz integrada completa. |
 | A5.1.23 | Parcial | No-store y varios errores/logs corregidos; registro aún enumera correo existente. |
-| A5.1.24 | Parcial | Rutas heredadas inventariadas y anónimo negativo; falta matriz autenticada completa. |
+| A5.1.24 | Parcial | Rutas heredadas inventariadas; los alias de boletos por user/customer ID dan 501 en stack local. Faltan equivalentes de escritura/pago. |
 | A5.1.25 | Parcial | Parche temprano planteado, sin PR, CI de commits finales, digests ni preflight productivo. |
 
 No hay PASS global de A5.1. Las mejoras adicionales se registran como subítems, sin renumerar: A5.1.16.a precio bajo lock, .16.b límite con tipo repetido, .22.a tamaño de webhook, .23.a caché privada, .04.a QR solo al dueño y .23.b redacción de errores/logs. La existencia de cuenta revelada por registro es A5.1.23.c y sigue abierta.
@@ -74,7 +74,7 @@ El contrato local aún no tiene versión publicada para que Server y Gateway de 
 - La ejecución del 9 de diciembre con Server binario + Gateway real + PostgreSQL aislado acertó sus aserciones de registro A/B, ticket/QR, perfiles, claims y usuario inactivo, pero el comando **terminó FAIL** por teardown: buscó el ticket por código, dejó la fila y falló al borrar su tipo. El intento previo había fallado por salida `INSERT 0 1` de psql; se corrigió con `-q`.
 - El 10 de diciembre se corrigió el teardown para seleccionar el ticket por el tipo sintético y borrar todo en una transacción. Se compiló un binario nuevo que enlaza gRPC y salud solo a `127.0.0.1`, con entorno mínimo sintético sin heredar credenciales del usuario. El mismo test integrado terminó **PASS**, incluido teardown. Cubrió el subconjunto mencionado; faltan staff entre eventos, organizador, admin, todas las rutas equivalentes y navegador/Stripe simulado. No hubo Stripe, SES ni datos productivos.
 - Base aislada: `OSMI_TEST_DATABASE_URL=postgres://osmi@127.0.0.1:55440/osmidb_test?sslmode=disable`, migración 17 y guardia `osmi-checkin-isolated-v1`. El binario nuevo es `C:\Users\RescateLocal\Downloads\OSMI-A5-Work\a5-server-loopback-test.exe`. Los binarios y la base son locales, fuera de Git. Un recuento antes y después de la repetición quedó igual: 1 ticket, 1 tipo, 1 evento, 1 organizador y 4 usuarios/perfiles sintéticos de pruebas anteriores. Esos residuos **no fueron borrados**; no tocan producción.
-- Windows registró el 9 de diciembre a las 20:02 una regla añadida y luego modificada para el binario anterior `a5-server-test.exe`. Permanecen dos reglas inbound Allow del perfil Público, TCP/UDP, RemoteAddress/LocalPort Any; el binario no estaba ejecutándose al revisar. El binario nuevo de loopback terminó y no tenía una regla nueva. No se modificó el firewall. Los registros locales no vinculan causalmente esos eventos al aviso de interfaz «This content can't be shown».
+- En la revisión anterior, Windows registró el 9 de diciembre a las 20:02 una regla añadida y luego modificada para `a5-server-test.exe`; las dos reglas inbound Allow del perfil Público, TCP/UDP, estaban entonces habilitadas con Any. El binario no estaba ejecutándose y el binario nuevo de loopback no tenía una regla nueva. El propietario autorizó posteriormente deshabilitar solo las dos reglas; resultado actualizado en «Próximas tareas exactas». Los registros locales no vinculan causalmente esos eventos al aviso «This content can't be shown».
 
 Para reproducir **solo si hay un cambio técnico**: establecer `GOWORK` al `go.work` local en `osmi-protobuf`, compilar `osmi-server/cmd` con `GOPROXY=off` al binario nuevo de loopback, definir `OSMI_A5_SERVER_BINARY` y el `OSMI_TEST_DATABASE_URL` de arriba, y ejecutar `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1 -v` en Gateway. La prueba incluye guardia de base, certificados/credenciales sintéticos y no llama a Stripe/SES. **No reutilizar el binario anterior con regla de entrada pública.**
 
@@ -92,10 +92,11 @@ Es razonable priorizar un parche porque las revisiones productivas reportadas co
 
 ## Próximas tareas exactas
 
-1. El teardown y la repetición segura del test integrado están completos. Los residuos **anteriores** siguen en la base aislada; solo considerar limpiarlos mediante un procedimiento identificador y guardado, sin tocar otras filas. Revisar con el propietario las dos reglas de firewall del binario anterior antes de cualquier cambio; no volver a ejecutarlo.
-2. Completar la matriz de rutas, métodos y roles HTTP→mTLS→Server→PostgreSQL con staff de eventos distintos, organizador y admin, más las rutas equivalentes. Comprador A/B, claims manipulados, usuario inactivo y QR propio tienen un PASS parcial integrado del 10 de diciembre. Registrar resultado por cada control sin elevar el gate artificialmente.
-3. Probar Front/Stripe simulado: retorno, recarga, dos pestañas, doble clic, pago pendiente/histórico sin prueba, confidencialidad y compatibilidad; auditar endpoints equivalentes y logs. Resolver catálogo de evento visible con venta cerrada y la enumeración de correos con decisión de alcance A5.1/A5.2.
-4. Revisar diff completo, separar parche temprano mínimo y fundación A5.2, revisar compatibilidad de contratos/CI, preparar PR/digests/backup/reversión y pedir autorización independiente **antes** de cualquier cambio productivo.
+1. El propietario autorizó deshabilitar solamente las dos reglas de entrada para el ejecutable temporal antiguo `a5-server-test.exe`. TCP `23F879C3-3DD8-4B12-9A9A-85CE30824D83` y UDP `DAA3829E-B7A3-42B5-B927-3F4C6E1E682E` se verificaron `Enabled=False`; ninguna otra regla ni Defender Firewall cambió. No atribuir a esto los avisos de interrupción de Codex: no hay prueba causal. No volver a ejecutar el binario antiguo.
+2. El test local `TestA5RegistrationAuthorizationLiveStackIntegration` pasó el 10 de diciembre con 26 casos privados de método GET/ruta/rol, descubrimiento de eventos para comprador, staff A, organizador A y admin, QR solo del propietario, alias heredados cerrados, claims falsos e inactivo. Corre en 127.0.0.1 con mTLS y PostgreSQL 18/PostGIS guardado, sin Stripe/SES. Sus filas nuevas se limpiaron; el recuento posterior siguió en 4 usuarios A5, 1 evento A5 y 0 asignaciones staff antiguas. El primer intento ampliado falló por supuestos del test sobre un evento sintético previo y un campo QR vacío; el segundo encontró HTTP 429 del limitador real; la versión final respeta 10/s y pasó sin desactivar el control. Los residuos **anteriores** permanecen en la base aislada.
+3. Completar método × ruta × rol para escrituras y pagos, check-in/validación de credencial por HTTP y rutas equivalentes. El limitador usa `X-Forwarded-For` sin verificar un proxy confiable: registrar como A5.1.23.d pendiente de revisión/corrección local antes del parche temprano. No elevar ningún control parcial a PASS global.
+4. Probar Front/Stripe simulado: retorno, recarga, dos pestañas, doble clic, pago pendiente/histórico sin prueba, confidencialidad y compatibilidad; auditar endpoints equivalentes y logs. Resolver catálogo de evento visible con venta cerrada y la enumeración de correos con decisión de alcance A5.1/A5.2.
+5. Revisar diff completo, separar parche temprano mínimo y fundación A5.2, revisar compatibilidad de contratos/CI, preparar PR/digests/backup/reversión y pedir autorización independiente **antes** de cualquier cambio productivo.
 
 **Reserva para la rama visual:** no editar simultáneamente `src/app/checkout/page.tsx`, `src/app/success/page.tsx`, `src/lib/checkout-flow.ts`, `src/lib/purchase-confirmation.ts`, `src/lib/api.ts`, `src/proxy.ts`, `src/app/(auth)/login/page.tsx`, `src/app/(auth)/register/page.tsx`, `src/app/(dashboard)/dashboard/page.tsx`, `src/app/(dashboard)/dashboard/scanner/page.tsx` ni `next.config.ts` sin coordinar merge. Hero/Footer contienen cambios secundarios en esta rama; revisarlos al integrar el diseño.
 
