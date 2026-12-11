@@ -53,6 +53,7 @@ func TestOrderCustomerOwnershipIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		order, _, err := service.CreateOrder(requestCtx, &orderdto.CreateOrderRequest{
+			CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof(),
 			CustomerID: suppliedCustomerID, CustomerEmail: email, CustomerName: "Buyer",
 			Items: []orderdto.CreateOrderItemRequest{{TicketTypeID: typePublicID, Quantity: 1}},
 		})
@@ -95,7 +96,7 @@ func TestOrderCustomerOwnershipIntegration(t *testing.T) {
 	if err != nil || total != 1 || len(ownedTickets) != 1 || ownedTickets[0].OrderID == nil || *ownedTickets[0].OrderID != registeredOrderID {
 		t.Fatalf("account ticket list includes another purchase: total=%d count=%d err=%v", total, len(ownedTickets), err)
 	}
-	if _, _, err := service.CreateOrder(accountCtx, &orderdto.CreateOrderRequest{CustomerEmail: guestEmail}); err == nil {
+	if _, _, err := service.CreateOrder(accountCtx, &orderdto.CreateOrderRequest{CustomerEmail: guestEmail, CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof()}); err == nil {
 		t.Fatal("authenticated order accepted a different email")
 	}
 }

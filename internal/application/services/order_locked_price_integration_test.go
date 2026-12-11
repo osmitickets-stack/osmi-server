@@ -45,6 +45,7 @@ func TestOrderChargesLockedPriceIntegration(t *testing.T) {
 		staleTicketTypeLookup{TicketTypeRepository: realTypes, stale: stale}, postgres.NewTicketRepository(pool), signer)
 	email := fmt.Sprintf("locked-price-%d@example.invalid", time.Now().UnixNano())
 	order, tickets, err := service.CreateOrder(ctx, &orderdto.CreateOrderRequest{
+		CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof(),
 		CustomerEmail: email, Items: []orderdto.CreateOrderItemRequest{{TicketTypeID: publicID, Quantity: 1}},
 	})
 	if err != nil {
@@ -98,6 +99,7 @@ func TestConcurrentPriceEditUsesCommittedLockedPriceIntegration(t *testing.T) {
 	email := fmt.Sprintf("concurrent-price-%d@example.invalid", time.Now().UnixNano())
 	go func() {
 		order, tickets, err := service.CreateOrder(ctx, &orderdto.CreateOrderRequest{
+			CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof(),
 			CustomerEmail: email, Items: []orderdto.CreateOrderItemRequest{{TicketTypeID: publicID, Quantity: 1}},
 		})
 		result <- outcome{order, tickets, err}
@@ -162,6 +164,7 @@ func TestDuplicateTicketTypeCannotBypassPerOrderLimitIntegration(t *testing.T) {
 		postgres.NewTicketTypeRepository(pool), postgres.NewTicketRepository(pool), signer)
 	email := fmt.Sprintf("duplicate-lines-%d@example.invalid", time.Now().UnixNano())
 	if _, _, err := service.CreateOrder(ctx, &orderdto.CreateOrderRequest{
+		CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof(),
 		CustomerEmail: email,
 		Items: []orderdto.CreateOrderItemRequest{
 			{TicketTypeID: publicID, Quantity: 1}, {TicketTypeID: publicID, Quantity: 1},

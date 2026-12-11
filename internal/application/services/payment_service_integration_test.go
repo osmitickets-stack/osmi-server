@@ -89,7 +89,7 @@ func requireIntegrationDB(t *testing.T) *pgxpool.Pool {
 
 	if databaseName != "osmidb_test" || databaseUser != "osmi" ||
 		markerCount != 1 || marker != "osmi-checkin-isolated-v1" ||
-		(migrationVersion != 14 && migrationVersion != 17) || migrationDirty {
+		(migrationVersion != 14 && migrationVersion != 17 && migrationVersion != 18) || migrationDirty {
 		t.Fatal("REFUSING integration tests: database identity or schema guard mismatch")
 	}
 

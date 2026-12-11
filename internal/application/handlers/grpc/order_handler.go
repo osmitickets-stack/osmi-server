@@ -40,10 +40,12 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	createReq := &orderdto.CreateOrderRequest{
-		CustomerID:    req.CustomerId,
-		CustomerEmail: req.CustomerEmail,
-		CustomerName:  req.CustomerName,
-		Items:         items,
+		CheckoutAttemptID: req.GetCheckoutAttemptId(),
+		CheckoutProof:     req.GetCheckoutProof(),
+		CustomerID:        req.CustomerId,
+		CustomerEmail:     req.CustomerEmail,
+		CustomerName:      req.CustomerName,
+		Items:             items,
 	}
 
 	order, tickets, err := h.orderService.CreateOrder(ctx, createReq)
