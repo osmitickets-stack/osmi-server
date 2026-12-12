@@ -219,6 +219,10 @@ func (h *Handler) CreateOrder(ctx context.Context, req *osmi.CreateOrderRequest)
 	return h.orderHandler.CreateOrder(ctx, req)
 }
 
+func (h *Handler) CheckCheckoutAttemptRelease(ctx context.Context, req *osmi.CheckCheckoutAttemptReleaseRequest) (*osmi.CheckCheckoutAttemptReleaseResponse, error) {
+	return h.orderHandler.CheckCheckoutAttemptRelease(ctx, req)
+}
+
 // ============ PAYMENTS ============
 func (h *Handler) CreatePayment(ctx context.Context, req *osmi.CreatePaymentRequest) (*osmi.PaymentProcessingResponse, error) {
 	return h.paymentHandler.CreatePayment(ctx, req)

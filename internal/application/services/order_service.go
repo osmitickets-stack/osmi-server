@@ -65,6 +65,15 @@ func (s *OrderService) CreateOrder(
 		return nil, nil, fmt.Errorf("valid checkout attempt and proof are required")
 	}
 	attemptKey := attemptID.String()
+	var recoveryHash string
+	if req.CheckoutRecoveryKey != "" {
+		recoveryBytes, recoveryErr := base64.RawURLEncoding.DecodeString(req.CheckoutRecoveryKey)
+		if recoveryErr != nil || len(recoveryBytes) != 32 || len(req.CheckoutRecoveryKey) != 43 {
+			return nil, nil, fmt.Errorf("valid checkout recovery key is required")
+		}
+		sum := sha256.Sum256([]byte(req.CheckoutRecoveryKey))
+		recoveryHash = hex.EncodeToString(sum[:])
+	}
 	tx, err := s.ticketRepo.BeginTx(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf(
@@ -145,9 +154,10 @@ func (s *OrderService) CreateOrder(
 	if err == nil {
 		storedProof, _ := existing.Metadata["checkout_proof_sha256"].(string)
 		storedRequest, _ := existing.Metadata["checkout_request_sha256"].(string)
+		storedRecovery, _ := existing.Metadata["checkout_recovery_sha256"].(string)
 		expectedProof, decodeErr := hex.DecodeString(storedProof)
 		if decodeErr != nil || subtle.ConstantTimeCompare(expectedProof, proofHash[:]) != 1 ||
-			storedRequest != hex.EncodeToString(requestHash[:]) || existing.Status != "pending" ||
+			storedRequest != hex.EncodeToString(requestHash[:]) || storedRecovery != recoveryHash || existing.Status != "pending" ||
 			existing.PaymentStatus != "pending" {
 			return nil, nil, fmt.Errorf("checkout attempt is unavailable")
 		}
@@ -326,6 +336,9 @@ func (s *OrderService) CreateOrder(
 		PaymentMethod:    &paymentMethodStr,
 		CreatedAt:        time.Now(),
 		UpdatedAt:        time.Now(),
+	}
+	if recoveryHash != "" {
+		order.Metadata["checkout_recovery_sha256"] = recoveryHash
 	}
 
 	err = s.orderRepo.CreateTx(

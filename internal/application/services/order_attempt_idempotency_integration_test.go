@@ -22,19 +22,28 @@ func TestCheckoutAttemptConcurrentReplayIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	email := fmt.Sprintf("a5-attempt-%d@example.invalid", typeID)
+	var recoveryProviderID int16
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		_, _ = pool.Exec(cleanup, `DELETE FROM billing.payments WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE customer_email=$1`, email)
+		if recoveryProviderID != 0 {
+			_, _ = pool.Exec(cleanup, `DELETE FROM billing.payment_providers WHERE id=$1`, recoveryProviderID)
+		}
 	})
 	_, signer := newCheckInTestService(t)
 	service := NewOrderService(postgres.NewOrderRepository(pool), postgres.NewCustomerRepository(pool),
 		postgres.NewTicketTypeRepository(pool), postgres.NewTicketRepository(pool), signer)
 	attemptID, proof := testCheckoutAttemptID(), testCheckoutProof()
+	recoveryKey := testCheckoutProof()
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, testCheckoutAttemptID(), recoveryKey); err != nil || safe {
+		t.Fatalf("missing order was released despite possible in-flight creation: safe=%v err=%v", safe, err)
+	}
 	req := &orderdto.CreateOrderRequest{
-		CheckoutAttemptID: attemptID, CheckoutProof: proof, CustomerEmail: email,
+		CheckoutAttemptID: attemptID, CheckoutProof: proof, CheckoutRecoveryKey: recoveryKey, CustomerEmail: email,
 		CustomerName: "Synthetic Guest", Items: []orderdto.CreateOrderItemRequest{{TicketTypeID: publicID, Quantity: 1}},
 	}
 	type result struct {
@@ -81,6 +90,12 @@ func TestCheckoutAttemptConcurrentReplayIntegration(t *testing.T) {
 		}
 	}
 	check(1, 1, 1)
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe {
+		t.Fatalf("live reservation was releasable: safe=%v err=%v", safe, err)
+	}
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, testCheckoutProof()); err != nil || safe {
+		t.Fatalf("wrong recovery key was accepted: safe=%v err=%v", safe, err)
+	}
 	wrong := *req
 	wrong.CheckoutProof = testCheckoutProof()
 	if _, _, err := service.CreateOrder(ctx, &wrong); err == nil {
@@ -101,6 +116,9 @@ func TestCheckoutAttemptConcurrentReplayIntegration(t *testing.T) {
 	check(2, 2, 2)
 	if _, err := pool.Exec(ctx, `UPDATE billing.orders SET status='completed',payment_status='paid' WHERE public_uuid=$1`, firstID); err != nil {
 		t.Fatal(err)
+	}
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || !safe {
+		t.Fatalf("verified paid order was not releasable: safe=%v err=%v", safe, err)
 	}
 	if _, _, err := service.CreateOrder(ctx, req); err == nil {
 		t.Fatal("paid attempt was replayed")
@@ -127,6 +145,35 @@ func TestCheckoutAttemptConcurrentReplayIntegration(t *testing.T) {
 		t.Fatal("attempt with expired reservation was replayed")
 	}
 	check(2, 2, 2)
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe {
+		t.Fatalf("expired timestamp alone released a reservation: safe=%v err=%v", safe, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.tickets SET status='expired',reservation_expires_at=NULL WHERE order_id=(SELECT id FROM billing.orders WHERE public_uuid=$1)`, firstID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.ticket_types SET reserved_quantity=reserved_quantity-1 WHERE id=$1 AND reserved_quantity>0`, typeID); err != nil {
+		t.Fatal(err)
+	}
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe {
+		t.Fatalf("expired order without provider proof was released: safe=%v err=%v", safe, err)
+	}
+	providerCode := "rcv" + attemptID[:14]
+	if err := pool.QueryRow(ctx, `INSERT INTO billing.payment_providers(code,name) VALUES ($1,'A5 isolated recovery fixture') RETURNING id`, providerCode).Scan(&recoveryProviderID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO billing.payments(order_id,provider_id,provider_transaction_id,amount,currency,status,payment_method)
+		VALUES ((SELECT id FROM billing.orders WHERE public_uuid=$1),$2,$3,10,'MXN','processing','card')`, firstID, recoveryProviderID, "pi_a5_recovery_"+attemptID); err != nil {
+		t.Fatal(err)
+	}
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe {
+		t.Fatalf("active provider intent was released: safe=%v err=%v", safe, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.payments SET status='failed',cancelled_at=NOW() WHERE provider_transaction_id=$1`, "pi_a5_recovery_"+attemptID); err != nil {
+		t.Fatal(err)
+	}
+	if safe, err := service.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || !safe {
+		t.Fatalf("fully expired order with confirmed cancellation was not releasable: safe=%v err=%v", safe, err)
+	}
 }
 
 func TestCheckoutAttemptUniqueIndexIntegration(t *testing.T) {

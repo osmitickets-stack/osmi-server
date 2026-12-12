@@ -4,6 +4,7 @@ package order
 type CreateOrderRequest struct {
 	CheckoutAttemptID   string                   `json:"checkout_attempt_id"`
 	CheckoutProof       string                   `json:"checkout_proof"`
+	CheckoutRecoveryKey string                   `json:"checkout_recovery_key,omitempty"`
 	CustomerID          string                   `json:"customer_id,omitempty" validate:"omitempty,uuid4"`
 	CustomerEmail       string                   `json:"customer_email" validate:"required,email"`
 	CustomerName        string                   `json:"customer_name,omitempty" validate:"omitempty,max=255"`
