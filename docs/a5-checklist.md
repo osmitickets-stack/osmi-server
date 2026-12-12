@@ -258,40 +258,36 @@ has passed. A5.1 remains **IN PROGRESS**.
 | A5.1.15 | Parcial | Isolated PostgreSQL event visibility and hidden ticket type tests pass. A public type read can still describe an active type on a visible but no longer sellable event; decide catalog behavior and test all ID/filter paths. Checkout itself rejects such sales. |
 | A5.1.16 | Probado PASS local | Sellability checked inside inventory lock; direct hidden/draft order denied without stock change. Real concurrent price edit also passed; see additions below. |
 | A5.1.17 | Probado PASS local | Standalone reserve returned 501 for buyer/admin, 401 for guest in assembled local stack; inventory stayed unchanged. CreateOrder still reserves under lock and stock race tests passed earlier. |
-| A5.1.18 | Parcial | Private proof gates intent/confirmation; registered owner exception scoped to current DB link. Live guest HTTP confirmation with a synthetic 256-bit proof returned only its order; absent/wrong or expired proof returned 404. A linked historical order without proof was readable by its owner but not buyer B or guest; mismatched payment intent was rejected. Unverified intent requests were rejected before provider access. Positive HTTP intent through the build-tagged loopback Stripe fake, signed webhook and paid guest confirmation passed; actual browser return and historical pending cutover remain pending. |
+| A5.1.18 | Parcial | Private proof gates intent/confirmation; registered owner exception scoped to current DB link. Live guest HTTP confirmation with a synthetic 256-bit proof returned only its order; absent/wrong or expired proof returned 404. A linked historical order without proof was readable by its owner but not buyer B or guest; mismatched payment intent was rejected. Unverified intent requests were rejected before provider access. Positive HTTP intent through the build-tagged loopback Stripe fake, signed webhook and paid guest confirmation passed. The actual Next.js `/success` return passed with a loopback pending→paid API on 2026-12-12; historical pending-order cutover and real provider compatibility remain pending. |
 | A5.1.19 | Probado PASS local | 256-bit proof distinct from IDs; only hash persisted; wrong order/intent proof tests pass. |
 | A5.1.20 | Parcial | POST body and tab session storage avoid URL persistence; 24h guest expiry and registered historical access tested. Live guest confirmation rejects absent/wrong proof with 404 and no private details; correct proof returns its synthetic order. A signed-in Front session can now attempt proofless historical confirmation, with DB ownership enforced by Server; an anonymous tab still cannot. Same-tab reload and cloned-tab references pass helper tests. Browser, logs/analytics and lost-proof recovery remain pending. |
-| A5.1.21 | Parcial; earlier FAIL corrected in tested slices | Migration 18 uniquely indexes a client-generated checkout attempt in PostgreSQL. Server serializes it before inventory work, checks proof/request identity, and replays only a complete live pending reservation. Eight concurrent calls produced one order and ticket; direct duplicate SQL failed; terminal/partial-expiry replays were denied; a fresh attempt with identical cart succeeded. Local HTTP→Gateway→mTLS→Server→DB and loopback Stripe fake proved one intent, one payment, one sold ticket and one email job after duplicate signed webhooks. Front has 21 helper tests plus an actual Edge test: two independent tabs produced one order/intent, reload reused them, an already verified completion simulated by the test permitted an intentional new order with the same cart, a failed intent retried that order, and closing its tab left a later tab blocked without exposing the proof or creating another order. All these slices PASS; safe recovery of a stranded attempt, cancellation and actual Front Stripe return remain pending. |
+| A5.1.21 | Probado PASS local; production pending | Migration 18 uniquely indexes checkout attempts. Server serializes concurrent creation, binds cart/buyer/private proof/recovery capability, replays only an intact live pending order and refuses a partially expired reservation. Eight concurrent requests, SQL uniqueness, deliberate second purchase, HTTP→Gateway→mTLS→Server→PostgreSQL, fake Stripe intent, signed callbacks and database counts PASS. A separate browser-shared 256-bit recovery capability only asks Server whether a lost-tab attempt is definitively paid or its intent was confirmed canceled and every ticket expired; it never returns order/proof/intent. Pending, unknown, failed-but-retryable and absent-order states stay blocked. The isolated Worker cancellation/expiry integration, simultaneous distinct success/failure callbacks, duplicate success, two-tab Edge/reload/closed-tab recovery, and the actual Next.js `/success` page with local pending→paid API all PASS on 2026-12-12. Zero new fixture rows remained. Unknown/no-order cases require support; no timed auto-unlock or automatic second charge. Real Stripe/provider behavior and production remain unverified. |
 | A5.1.22 | Parcial | Existing signed webhook and concurrent duplicate-event fulfillment tests; oversized body rejected before forwarding. Complete invalid-signature/refund/pending integrated matrix pending. |
 | A5.1.23 | Parcial | Private responses use no-store; generic front API errors; QR omitted from list/transfer. Registration still distinguishes an existing account by status/message; safe non-enumerating registration design and full log/telemetry audit pending. |
 | A5.1.24 | Parcial | Legacy reserve/list and unsupported operations identified; all declared routes have an anonymous Gateway negative table. Live authenticated user-ID/customer-ID ticket-list aliases and standalone reserve return 501; disabled transfer returns 503. Live cross-order intent mismatch and unverified intent denials added; other equivalent write/payment routes remain pending. |
 | A5.1.25 | Parcial | Critical production revisions and limited early release plan documented; split PRs, CI, immutable digests, current production preflight and authorization pending. |
 
-### A5.1 executive status (2026-12-10, local only)
+### A5.1 executive status (2026-12-12, local only)
 
-The 25 original control numbers remain fixed. **7** have sufficient local PASS
-for their tested scope (.02, .09, .10, .11, .16, .17, .19); **17** are partial;
+The 25 original control numbers remain fixed. **8** have sufficient local PASS
+for their tested scope (.02, .09, .10, .11, .16, .17, .19, .21); **16** are partial;
 **1** is implemented but lacks browser/API proof (.14); **0** currently have a
 reproduced FAIL in the corrected local slices; **0** are blocked from local
 work. The earlier .21 two-tab FAIL remains historical evidence, while its
 new local service/HTTP/helper regressions pass. No control has production PASS.
 
 Local closure still needs: (a) all remaining role×method×endpoint cases and
-field minimization, including inactive assignments and financial mutations;
-(b) signed Stripe-stub intent/checkout return through the assembled stack,
-pending/failed payment, duplicate callback, server-busy, browser refresh and
-double click; (c) actual browser Web Locks coordination and safe recovery of a
-stranded/terminal attempt, beyond the passing helper and DB regressions;
-(d) browser owner QR/transfer-recipient view before enabling any
-transfer; (e) front admin tamper, catalog ID/filter visibility and full private
-response/log audit; (f) trusted-proxy rate-limit fix with a reviewed Nginx
-boundary; (g) legacy pending-order cutover and registration enumeration
+field minimization, including financial mutations; (b) remaining payment
+authorization and historical pending-order compatibility cases outside .21;
+(c) browser owner QR/transfer-recipient view before enabling any
+transfer; (d) front admin tamper, catalog ID/filter visibility and full private
+response/log audit; (e) trusted-proxy rate-limit fix with a reviewed Nginx
+boundary; (f) legacy pending-order cutover and registration enumeration
 decision. Guest recovery after lost proof remains A5.4; A5.1 must fail closed
 until then and provide the support path. Do not create another charge to test.
 
-The early security patch cannot yet be installed: the remaining browser and
-Stripe-stub A5.1.21 acceptance gate, final
-contract/build compatibility, PR/CI and immutable pins, current production
+The early security patch cannot yet be installed: final contract/build
+compatibility, PR/CI and immutable pins, current production
 preflight, verified backup, migration-dependency decision and separately
 authorized release are outstanding. Critical old revisions remain reported as
 active; this is not a current production attestation. Visual redesign and
@@ -423,6 +419,7 @@ registration; confirm this again in the final binary review.
 | POST | `/v1/webhooks/stripe` | Public; Stripe signature in Server; dedicated HTTP handler |
 | GET | `/v1/health` | JWT under current Gateway allowlist; `/health` direct probe is public |
 | POST | `/v1/orders` | Public guest or signed-in buyer; sellable stock checked under lock |
+| POST | `/v1/checkout-attempts/release-check` | Public; separate 256-bit recovery capability returns only a terminal-safe boolean; unknown/pending/no-order fail closed |
 | POST | `/v1/orders/{order_id}/confirmation` | Public; guest proof or active linked owner; exact Stripe intent checked |
 | POST | `/v1/auth/login` | Public credentials |
 | POST | `/v1/auth/logout` | Authenticated session |
@@ -466,3 +463,13 @@ This is an implementation inventory, not a completed HTTP test matrix. Test
 precedence between static and variable routes such as `/v1/customers/stats`
 and `/v1/tickets/validate`, and verify no legacy path bypasses the Gateway.
 Missing HTTP negative cases keep .01 and .24 **partial**.
+
+### A5.1.21 final local acceptance unit (2026-12-12)
+
+- Continuity commits from the preceding unit were pushed before further work: Server `38308a97111e7485145760ba583a5d21e1cd5fe8`, Front `cb2975277cc77b692f3246bd397aa537a0a1f918`. The remote WIP heads matched then. This unit's code and documentation require their own commits and remote verification.
+- Server and protobuf add a distinct recovery key to CreateOrder and `POST /v1/checkout-attempts/release-check`. Only its SHA-256 hash is retained on the order. The check returns a single boolean after locking the order; it rejects a wrong key, absent order, active/unknown intent, failed but reusable intent, expired timestamp alone, or expiry without provider-confirmed cancellation. A paid and completed order or a fully expired order after a confirmed cancellation can release the browser marker. No order, proof, payment secret, buyer data or Stripe ID is returned. This is a deliberate fail-closed availability tradeoff: uncertain/no-order attempts go to support, not a timed auto-unlock.
+- `go test ./cmd/worker -run '^TestWorkerCancelsBeforeReleasingInventoryIntegration$' -count=1 -v` **PASS** against PostgreSQL 18/PostGIS `osmidb_test` at `127.0.0.1:55440` (marker `osmi-checkin-isolated-v1`, migration `18|false`). The Worker fake confirms `canceled`: it records `cancelled_at`, expires the ticket, releases inventory, and the Server allows a new attempt. Fake `processing`: cancellation is unconfirmed, reservation remains, and the Server denies release. Both subtests and fixture cleanup passed.
+- `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1` **PASS** after extending the synthetic signed webhook sequence with **simultaneous distinct** success and late failure callbacks, then repeating success. The guarded HTTP→Gateway→mTLS→Server→PostgreSQL path ended with exactly one order `completed|paid`, one payment, one sold ticket, one email job and three distinct audit events. The late failure did not regress the payment. The first run in this unit used an incorrect local test-binary path and did not start Server; the corrected run passed. A new synthetic audit event initially escaped the fixture cleanup; the cleanup was fixed, the single event was removed only after confirming the guarded test database, and a repeat PASS left zero new checkout orders, test providers and late events.
+- `npm run test:auth` **22/22 PASS** and `npx tsc --noEmit` **PASS** after the checkout-flow change. `node --test tests/checkout-browser.test.mjs` **PASS** in Edge on loopback: two tabs, reload, deliberate new purchase, intent retry, closed owner tab, denied pending recovery and server-approved terminal recovery. The shared marker contains no private checkout proof. `node --test tests/success-return-browser.test.mjs` **PASS** against the actual Next.js `/success` page with a loopback pending→paid API, without loading Stripe: it sent the guest proof, retained it while pending, removed the URL query, confirmed paid, then saved the completed reference and cleared the shared marker. Three isolated confirmation checks occurred; no new order, payment or SES send was made.
+- Normal `go list -f '{{join .GoFiles ","}}' ./cmd` returned only `main.go`; `cmd/a5_isolated_stripe.go` has the explicit build tag, while the production Dockerfile builds without that tag. The fake requires the exact guarded local database URL and a loopback provider. This prevents accidental inclusion in the current normal build, subject to final CI review of any changed build workflow.
+- Post-test readback: marker `osmi-checkin-isolated-v1`, schema `18|false`, zero new checkout fixture orders, zero Worker test providers, zero late callback events, and zero temporary Edge profiles. No production, real Stripe, AWS, SES, firewall rule or external network service was changed. **A5.1.21 is PASS locally for the isolated acceptance scenarios, not a production PASS.** Real Stripe acceptance and the cutover of older pending orders remain release gates; guest recovery after lost private proof belongs to A5.4.
