@@ -267,6 +267,24 @@ has passed. A5.1 remains **IN PROGRESS**.
 | A5.1.24 | Parcial | Legacy reserve/list and unsupported operations identified; all declared routes have an anonymous Gateway negative table. Live authenticated user-ID/customer-ID ticket-list aliases and standalone reserve return 501; disabled transfer returns 503. Live cross-order intent mismatch and unverified intent denials added; other equivalent write/payment routes remain pending. |
 | A5.1.25 | Parcial | Critical production revisions and limited early release plan documented; split PRs, CI, immutable digests, current production preflight and authorization pending. |
 
+### A5.1.01/.03/.24: isolated write/financial route matrix (2026-12-12)
+
+`osmi-gateway/internal/server/a5_live_stack_integration_test.go` now asserts these method/path/actor outcomes through HTTP → Gateway → mTLS → separate Server → guarded PostgreSQL 18. It supplies only synthetic credentials, uses a build-tagged loopback Stripe fake, and checks database state before and after writes. Command: `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1` with the guarded environment in `A5-CONTINUIDAD.md`: **PASS (56.197s)**. This run necessarily replayed the earlier .21 cases as regression because they share the same fixture; it did not use real Stripe, SES or production. Post-test marker/migration/cleanup: `osmi-checkin-isolated-v1|18|f|0|0|0|0` for the four synthetic residue counters.
+
+| Method and route | Allowed local result | Rejected local result | Persisted-state assertion |
+| --- | --- | --- | --- |
+| `POST /v1/payments` | DB administrator with empty body: 400 validation before provider | Guest 401; buyer A/B, event staff, organizer and forged-admin buyer 403 | Orders, payments and items counts unchanged. A valid administrator payment is **not yet tested**. |
+| `PATCH /v1/users/{user_id}` | Buyer A own profile 200; admin updates buyer B 200 | Buyer A→B, staff→A, organizer→A: 404; inactive buyer own write denied | Stored name changed; email and staff/admin flags stayed unchanged despite mass-assignment fields. |
+| `PATCH /v1/customers/{public_id}` | Admin customer update 200 | Guest 401; buyer, staff, organizer and forged-admin buyer 403 | Name changed under admin; user link, payments, inventory remained unchanged. Forged-claim row remained byte-for-byte identical. |
+| `PATCH /v1/tickets/{ticket_id}` | Admin attendee update 200 | Guest 401; buyer, staff, organizer 403; admin financial `status=refunded` 403 | Attendee changed; status, QR, check-in, stock and payment counts unchanged. |
+| `PATCH /v1/events/{public_id}` | Approved organizer own event and admin other event 200 | Guest 401; buyer, staff and organizer outside scope 403 | Only expected name changed; status/visibility and ticket/check-in remained. |
+| `POST /v1/customers`, `/v1/events`, `/v1/categories`, `/v1/ticket-types` | Existing authorized event PATCH positive coverage; creation positives remain open | Buyer/staff/organizer beyond event scope 403 | Customer, event, category and type row counts unchanged for rejected requests. |
+| `PATCH /v1/tickets/{ticket_id}/status`, `DELETE /v1/ticket-types/{id}` | None: legacy handlers unimplemented | Buyer/admin 501 | No ticket, inventory or financial mutation. |
+| `POST /v1/tickets/reserve`, `/v1/tickets/expire-reservations`, transfer | None: unavailable/disabled | Existing 401/501/503 matrix remains green | No reservation or ticket change from denied routes. |
+| `POST /v1/orders`, `/v1/payments/intent`, `/v1/orders/{id}/confirmation`, `/v1/webhooks/stripe` | Existing guest/linked-buyer proof and signed fake-provider paths PASS | Existing wrong/absent/expired proof and wrong intent denied | Single order, intent, ticket/job under existing .21 regression. |
+
+This closes the **tested slice**, not .01/.03/.24 in full. Remaining local gates: positive authorized creation of event/category/type and valid direct-payment behavior with a provider that cannot leave loopback; inactive organizer/staff across management aliases; all remaining equivalent method/path cases. See `a5-closure-matrix.md` for the 25-control end state and finite units. No production verification was inferred.
+
 ### A5.1 executive status (2026-12-12, local only)
 
 The 25 original control numbers remain fixed. **8** have sufficient local PASS
