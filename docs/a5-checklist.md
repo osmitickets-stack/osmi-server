@@ -243,7 +243,7 @@ has passed. A5.1 remains **IN PROGRESS**.
 | --- | --- | --- |
 | A5.1.01 | Parcial | Declared protobuf HTTP methods/paths inventoried and anonymous Gateway boundary tested. Live HTTP→mTLS→Server→DB covers 26 private reads, 23 rejected writes, scanner discovery, positive organizer/admin event PATCH, staff Validate/Check-in and guest confirmation with proof. Payment creation, all equivalent writes and current deployed exposure remain pending. |
 | A5.1.02 | Probado PASS local | Exact public method/path allowlist and negative Gateway route tests; integrated HTTP pass pending. |
-| A5.1.03 | Parcial | JWT tamper/revocation, trusted identity replacement and mTLS tests pass. Live HTTP→Gateway→Server→DB buyer A/B, event staff, approved organizer, admin, forged admin claims and inactive user PASS on 2026-12-10 for the read slice; write/Stripe matrix pending. |
+| A5.1.03 | Probado PASS local | Gateway token tests reject expired, wrong-signature/algorithm, malformed and refresh credentials; revocation fails closed. mTLS and spoofed identity-header tests PASS. Live HTTP→mTLS→Server→DB verifies effective DB roles across buyer A/B, event staff, approved organizer and admin: client-forged admin claims cannot list customers or write customer/payment records; an inactive buyer loses read and write access. The remaining exhaustive route inventory belongs to .01/.24, not this identity invariant. Production configuration remains unverified. |
 | A5.1.04 | Parcial | Live owner detail returned QR without changing the ticket; buyer B/staff/organizer got 404, admin metadata without QR and guest 401. Post-transfer synthetic DB state: former owner 404, recipient receives current QR, old QR rejected by live Validate/Check-in. Transfer HTTP transaction is gated off and not exercised in this test. |
 | A5.1.05 | Parcial | Live own ticket list returns one ticket only for buyer A and zero for buyer B, staff, organizer and admin; no QR in collection. Legacy user/customer ticket paths return 501 for authenticated actors. Filters/pagination and transferred owner still pending. |
 | A5.1.06 | Parcial | Live own user/customer profile 200, other buyer/staff/organizer 404, admin 200; customer list 403 for buyer/staff/organizer/forged claim and 200 for DB admin. Exhaustive field minimization and write paths pending. |
@@ -283,12 +283,12 @@ has passed. A5.1 remains **IN PROGRESS**.
 | `POST /v1/tickets/reserve`, `/v1/tickets/expire-reservations`, transfer | None: unavailable/disabled | Existing 401/501/503 matrix remains green | No reservation or ticket change from denied routes. |
 | `POST /v1/orders`, `/v1/payments/intent`, `/v1/orders/{id}/confirmation`, `/v1/webhooks/stripe` | Existing guest/linked-buyer proof and signed fake-provider paths PASS | Existing wrong/absent/expired proof and wrong intent denied | Single order, intent, ticket/job under existing .21 regression. |
 
-This closes the **tested slice**, not .01/.03/.24 in full. Remaining local gates: positive authorized creation of event/category/type and valid direct-payment behavior with a provider that cannot leave loopback; inactive organizer/staff across management aliases; all remaining equivalent method/path cases. See `a5-closure-matrix.md` for the 25-control end state and finite units. No production verification was inferred.
+This closes the identity invariant of **.03 locally**. It does not close .01/.24: remaining local gates are positive authorized creation of event/category/type and valid direct-payment behavior with a provider that cannot leave loopback, inactive organizer/staff across management aliases, and remaining equivalent method/path cases. See `a5-closure-matrix.md` for the 25-control end state and finite units. No production verification was inferred.
 
 ### A5.1 executive status (2026-12-12, local only)
 
-The 25 original control numbers remain fixed. **8** have sufficient local PASS
-for their tested scope (.02, .09, .10, .11, .16, .17, .19, .21); **16** are partial;
+The 25 original control numbers remain fixed. **9** have sufficient local PASS
+for their tested scope (.02, .03, .09, .10, .11, .16, .17, .19, .21); **15** are partial;
 **1** is implemented but lacks browser/API proof (.14); **0** currently have a
 reproduced FAIL in the corrected local slices; **0** are blocked from local
 work. The earlier .21 two-tab FAIL remains historical evidence, while its
