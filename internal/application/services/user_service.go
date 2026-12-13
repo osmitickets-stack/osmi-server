@@ -302,6 +302,9 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 	if ttl <= 0 {
 		return errors.New("token already expired")
 	}
+	if s.redisClient == nil {
+		return errors.New("logout unavailable: token revocation store is unavailable")
+	}
 
 	if err := s.redisClient.AddToBlacklist(ctx, token, ttl); err != nil {
 		return fmt.Errorf("failed to blacklist token: %w", err)
@@ -315,6 +318,9 @@ func (s *UserService) RefreshToken(ctx context.Context, oldToken string) (string
 	claims, err := s.jwtService.ValidateToken(oldToken)
 	if err != nil {
 		return "", time.Time{}, errors.New("invalid token")
+	}
+	if claims.TokenType != "refresh" {
+		return "", time.Time{}, errors.New("invalid refresh token")
 	}
 
 	expiresAt := time.Now().Add(24 * time.Hour)

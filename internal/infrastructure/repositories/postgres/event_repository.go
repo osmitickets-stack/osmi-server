@@ -425,6 +425,21 @@ func (r *EventRepository) GetBySlug(ctx context.Context, slug string) (*entities
 	return &event, nil
 }
 
+// IncrementViewCount records a view without writing any stale event fields.
+func (r *EventRepository) IncrementViewCount(ctx context.Context, id int64) (int, error) {
+	var count int
+	err := r.db.QueryRow(ctx, `
+		UPDATE ticketing.events
+		SET view_count = view_count + 1
+		WHERE id = $1
+		RETURNING view_count
+	`, id).Scan(&count)
+	if err != nil {
+		return 0, r.handleError(err, "failed to increment event views")
+	}
+	return count, nil
+}
+
 // Update actualiza evento
 func (r *EventRepository) Update(ctx context.Context, event *entities.Event) error {
 	tagsJSON, err := json.Marshal(event.Tags)
