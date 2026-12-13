@@ -133,7 +133,7 @@ func TestEventManagementRequiresApprovedOwnerOrSuperuser(t *testing.T) {
 		"owner": {ID: organizerUser, IsActive: true},
 		"admin": {ID: 99, IsActive: true, IsSuperuser: true},
 	}}, nil)
-	organizer := &entities.Organizer{ID: organizerID, PublicID: "org", UserID: &organizerUser, IsActive: true, IsVerifiedField: true, VerificationStatus: "verified"}
+	organizer := &entities.Organizer{ID: organizerID, PublicID: "org", UserID: &organizerUser, IsActive: true, ApprovalStatus: "approved", IsVerifiedField: true, VerificationStatus: "verified"}
 	event := &entities.Event{PublicID: "event", OrganizerID: &organizerID, Status: "published", Visibility: "public"}
 	access.SetEventManagementRepos(accessEvents{event: event}, accessOrganizers{organizer: organizer})
 	if err := access.RequirePublicEventOrManager(context.Background(), "event"); err != nil {
@@ -162,9 +162,19 @@ func TestEventManagementRequiresApprovedOwnerOrSuperuser(t *testing.T) {
 			t.Errorf("event actor=%s err=%v", tc.actor, err)
 		}
 	}
+	for _, approval := range []string{"pending", "rejected"} {
+		organizer.ApprovalStatus = approval
+		if err := access.RequireOrganizer(osmicontext.WithUserID(context.Background(), "owner"), "org"); !errors.Is(err, ErrBuyerAccessDenied) {
+			t.Fatalf("%s organizer created event: %v", approval, err)
+		}
+		if err := access.RequireEventManager(osmicontext.WithUserID(context.Background(), "owner"), "event"); !errors.Is(err, ErrBuyerAccessDenied) {
+			t.Fatalf("%s organizer managed event: %v", approval, err)
+		}
+	}
+	organizer.ApprovalStatus = "approved"
 	organizer.VerificationStatus = "pending"
 	if err := access.RequireEventManager(osmicontext.WithUserID(context.Background(), "owner"), "event"); !errors.Is(err, ErrBuyerAccessDenied) {
-		t.Fatalf("unapproved organizer managed event: %v", err)
+		t.Fatalf("unverified organizer managed event: %v", err)
 	}
 }
 
