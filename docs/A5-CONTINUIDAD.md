@@ -185,6 +185,10 @@ Esta sección reemplaza los resúmenes históricos de la unidad 11–17 que aún
 - **Producción:** según la última evidencia suministrada anteriormente por el usuario, las revisiones productivas siguen siendo anteriores a esta rama WIP. No se consultaron ni cambiaron EC2, AWS, Stripe, Cloudflare, PostgreSQL productivo, firewall o DNS en esta unidad. No hay PR/merge/deploy A5 autorizados.
 - **Commits de código de esta unidad:** Gateway `1ff1b218c1aa1229ecab088728e6d88eb38ff3b0` y Front `394078bbf1fbfd0b8ee3b3538d6876235c3a8e32` se subieron a sus ramas WIP y sus SHA remotos coincidieron. Server código `a459d2912fd46f6be536305f72450b634a576399`; la revisión documental de esta unidad se guarda en un commit WIP posterior. Consultar `git log -2` y `git ls-remote` para verificar el corte final.
 
+### Comprobación adicional .18, 2026-12-14
+
+La matriz integrada del Gateway se amplió con un pedido histórico **pendiente** sin prueba privada nueva. En HTTP→Gateway→mTLS→Server→PostgreSQL aislado el propietario enlazado vio `pending|pending`; comprador B recibió 404 e invitado con solo identificadores 401; la orden no cambió. `go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1 -timeout 4m`: **PASS 96.377 s**. Marcador/migración/limpieza: `osmidb_test|osmi-checkin-isolated-v1|18|false|0` pedidos históricos nuevos. Redis temporal en loopback se retiró. Commit Gateway `14e63da83df1ff0a3f643f73a54e93f88c670314`, SHA remoto verificado. **Estado más reciente: 21 PASS local, 4 PARCIAL (.14/.22/.23/.25).** .18 queda PASS local; el corte de datos reales y Stripe proveedor se verifican solamente en una liberación autorizada. No se contactaron servicios reales.
+
 ## MEJORAS PENDIENTES PARA DESPUÉS DE A5.7
 
 | Mejora | Problema que resolvería | Por qué puede esperar | Componente | Prioridad futura |
