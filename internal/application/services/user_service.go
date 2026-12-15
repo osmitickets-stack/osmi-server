@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -310,7 +309,6 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 		return fmt.Errorf("failed to blacklist token: %w", err)
 	}
 
-	log.Printf("🔐 Token blacklisted para user_id: %s, expira en: %v", claims.UserID, ttl)
 	return nil
 }
 
@@ -402,8 +400,6 @@ func (s *UserService) ListUsers(ctx context.Context, page, pageSize int) ([]*ent
 }
 
 func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *userdto.UpdateUserRequest) (*entities.User, error) {
-	log.Printf("📝 UpdateUser service: publicID=%s", publicID)
-
 	user, err := s.userRepo.GetByPublicID(ctx, publicID)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
@@ -413,7 +409,6 @@ func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *user
 	}
 
 	if req.FirstName != nil && *req.FirstName != "" {
-		log.Printf("📝 Actualizando username de '%s' a '%s'", *user.Username, *req.FirstName)
 		user.Username = req.FirstName
 	}
 
@@ -439,6 +434,5 @@ func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *user
 		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 
-	log.Printf("✅ Usuario actualizado correctamente")
 	return user, nil
 }

@@ -263,17 +263,11 @@ func (s *PaymentService) HandleWebhook(
 		}
 
 		if processed {
-			log.Printf(
-				"ℹ️ Stripe event already processed: %s",
-				event.ID,
-			)
+			log.Print("Stripe event already processed")
 			return nil
 		}
 
-		log.Printf(
-			"ℹ️ Retrying incomplete Stripe event: %s",
-			event.ID,
-		)
+		log.Print("Retrying incomplete Stripe event")
 	}
 
 	switch event.Type {
@@ -300,10 +294,7 @@ func (s *PaymentService) HandleWebhook(
 
 		// Un pago reembolsado no debe volver a entrar al fulfillment.
 		if paymentEntity.Status == "refunded" {
-			log.Printf(
-				"ℹ️ Ignoring payment_intent.succeeded for refunded payment: %s",
-				paymentIntent.ID,
-			)
+			log.Print("Ignoring success callback for refunded payment")
 			break
 		}
 
@@ -312,6 +303,19 @@ func (s *PaymentService) HandleWebhook(
 			return fmt.Errorf(
 				"order_id not found in payment intent metadata",
 			)
+		}
+		// Verify the provider's order reference against the locally persisted
+		// payment before changing either financial record. A signed event can
+		// still carry stale or inconsistent metadata.
+		order, err := s.orderRepo.FindByPublicID(ctx, orderPublicID)
+		if err != nil {
+			return fmt.Errorf("order not found for payment intent: %w", err)
+		}
+		if paymentEntity.OrderID != order.ID {
+			return fmt.Errorf("payment intent does not belong to referenced order")
+		}
+		if order.Status != "pending" && order.Status != "completed" {
+			return fmt.Errorf("order is not eligible for payment fulfillment")
 		}
 
 		now := time.Now()
@@ -336,18 +340,6 @@ func (s *PaymentService) HandleWebhook(
 					err,
 				)
 			}
-		}
-
-		order, err := s.orderRepo.FindByPublicID(
-			ctx,
-			orderPublicID,
-		)
-		if err != nil {
-			return fmt.Errorf(
-				"order not found for public_id %s: %w",
-				orderPublicID,
-				err,
-			)
 		}
 
 		if order.PaymentStatus != "paid" {
@@ -468,10 +460,7 @@ func (s *PaymentService) ProcessPaidOrder(
 
 	if order.Status == "completed" {
 
-		log.Printf(
-			"ℹ️ Order already completed: %s",
-			order.PublicID,
-		)
+		log.Print("Order already completed")
 
 		return tx.Commit(ctx)
 	}
@@ -717,10 +706,7 @@ func (s *PaymentService) ProcessPaidOrder(
 		order = freshOrder
 	}
 
-	log.Printf(
-		"✅ Order processed successfully: %s",
-		order.PublicID,
-	)
+	log.Print("Order processed successfully")
 
 	return nil
 }

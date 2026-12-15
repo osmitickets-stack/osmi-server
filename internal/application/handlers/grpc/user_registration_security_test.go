@@ -7,6 +7,7 @@ import (
 
 	pb "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
+	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
@@ -19,6 +20,35 @@ type registrationUserRepository struct {
 	created      *entities.User
 	customer     *entities.Customer
 	failCustomer bool
+}
+
+type inactiveAdminRepository struct {
+	repository.UserRepository
+	user *entities.User
+}
+
+func (r *inactiveAdminRepository) GetByPublicID(_ context.Context, id string) (*entities.User, error) {
+	if id != r.user.PublicID {
+		return nil, repository.ErrUserNotFound
+	}
+	return r.user, nil
+}
+
+func TestGetUserChecksCurrentActiveStatus(t *testing.T) {
+	user := &entities.User{ID: 1, PublicID: "11111111-1111-4111-8111-111111111111", IsSuperuser: true, IsActive: true}
+	repo := &inactiveAdminRepository{user: user}
+	service := services.NewUserService(repo, nil, nil, nil, nil, nil)
+	handler := NewUserHandler(service, "unused-test-secret")
+	handler.SetBuyerAuthorization(services.NewBuyerAuthorizationService(repo, nil))
+	ctx := osmicontext.WithUserID(context.Background(), user.PublicID)
+	response, err := handler.GetUser(ctx, &pb.GetUserRequest{UserId: user.PublicID})
+	if err != nil || response.GetStatus() != "active" || response.GetRole() != "admin" {
+		t.Fatalf("active admin not reported correctly: response=%v err=%v", response, err)
+	}
+	user.IsActive = false
+	if response, err := handler.GetUser(ctx, &pb.GetUserRequest{UserId: user.PublicID}); err == nil || response != nil {
+		t.Fatal("inactive admin retained profile access")
+	}
 }
 
 func (r *registrationUserRepository) GetByEmail(context.Context, string) (*entities.User, error) {

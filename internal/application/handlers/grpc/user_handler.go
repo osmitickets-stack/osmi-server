@@ -94,7 +94,6 @@ func (h *UserHandler) CreateUser(ctx context.Context, req *osmi.CreateUserReques
 	} else if user.IsStaff {
 		roleName = "staff"
 	}
-
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
 		Status:    "active",
@@ -125,10 +124,14 @@ func (h *UserHandler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*o
 	} else if user.IsStaff {
 		roleName = "staff"
 	}
+	userStatus := "inactive"
+	if user.IsActive {
+		userStatus = "active"
+	}
 
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
-		Status:    "active",
+		Status:    userStatus,
 		Name:      helpers.SafeStringPtr(user.Username),
 		Email:     user.Email,
 		Role:      roleName,

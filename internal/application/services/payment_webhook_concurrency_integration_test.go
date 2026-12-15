@@ -419,6 +419,61 @@ func TestHandleWebhookConcurrentSameEventIsIdempotent(t *testing.T) {
 	// --------------------------------------------------------
 	// TWO SIMULTANEOUS DELIVERIES OF THE SAME EVENT
 	// --------------------------------------------------------
+	// A signed but inconsistent event must remain unprocessed for review and
+	// must not change the payment or order before the real callback arrives.
+	wrongEventID := fmt.Sprintf("evt_wrong_order_%d", suffix)
+	wrongPayload, err := json.Marshal(map[string]interface{}{
+		"id": wrongEventID, "object": "event", "type": "payment_intent.succeeded",
+		"data": map[string]interface{}{"object": map[string]interface{}{
+			"id": paymentIntentID, "object": "payment_intent",
+			"metadata": map[string]string{"order_id": "00000000-0000-4000-8000-000000000000"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM audit.stripe_events WHERE event_id=$1`, wrongEventID)
+	})
+	if err := service.HandleWebhook(ctx, wrongPayload, "t=1,v1=invalid"); err == nil {
+		t.Fatal("invalid signature accepted")
+	}
+	if err := service.HandleWebhook(ctx, wrongPayload, testStripeSignature(wrongPayload, webhookSecret, time.Now().Unix())); err == nil {
+		t.Fatal("signed event with unrelated order accepted")
+	}
+	var beforePaymentStatus, beforeOrderPaymentStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM billing.payments WHERE id=$1`, paymentID).Scan(&beforePaymentStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT payment_status FROM billing.orders WHERE id=$1`, orderID).Scan(&beforeOrderPaymentStatus); err != nil {
+		t.Fatal(err)
+	}
+	if beforePaymentStatus != "processing" || beforeOrderPaymentStatus == "paid" {
+		t.Fatalf("inconsistent callback changed financial state: payment=%s order=%s", beforePaymentStatus, beforeOrderPaymentStatus)
+	}
+	failedEventID := fmt.Sprintf("evt_failed_pending_%d", suffix)
+	failedPayload, err := json.Marshal(map[string]interface{}{
+		"id": failedEventID, "object": "event", "type": "payment_intent.payment_failed",
+		"data": map[string]interface{}{"object": map[string]interface{}{
+			"id": paymentIntentID, "object": "payment_intent",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM audit.stripe_events WHERE event_id=$1`, failedEventID)
+	})
+	if err := service.HandleWebhook(ctx, failedPayload, testStripeSignature(failedPayload, webhookSecret, time.Now().Unix())); err != nil {
+		t.Fatalf("pending failed attempt should remain retryable: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM billing.payments WHERE id=$1`, paymentID).Scan(&beforePaymentStatus); err != nil || beforePaymentStatus != "processing" {
+		t.Fatalf("payment_failed changed pending intent: status=%s err=%v", beforePaymentStatus, err)
+	}
 
 	start := make(chan struct{})
 	errs := make(chan error, 2)
@@ -540,6 +595,27 @@ func TestHandleWebhookConcurrentSameEventIsIdempotent(t *testing.T) {
 			"expected completed payment, got %q",
 			finalPaymentStatus,
 		)
+	}
+	lateCancelID := fmt.Sprintf("evt_late_cancel_%d", suffix)
+	lateCancelPayload, err := json.Marshal(map[string]interface{}{
+		"id": lateCancelID, "object": "event", "type": "payment_intent.canceled",
+		"data": map[string]interface{}{"object": map[string]interface{}{
+			"id": paymentIntentID, "object": "payment_intent",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM audit.stripe_events WHERE event_id=$1`, lateCancelID)
+	})
+	if err := service.HandleWebhook(ctx, lateCancelPayload, testStripeSignature(lateCancelPayload, webhookSecret, time.Now().Unix())); err != nil {
+		t.Fatalf("late cancellation failed: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM billing.payments WHERE id=$1`, paymentID).Scan(&finalPaymentStatus); err != nil || finalPaymentStatus != "completed" {
+		t.Fatalf("late cancel changed completed payment: status=%s err=%v", finalPaymentStatus, err)
 	}
 
 	// --------------------------------------------------------
