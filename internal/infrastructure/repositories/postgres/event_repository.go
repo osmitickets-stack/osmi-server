@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 )
 
 // EventRepository implementa la interfaz repository.EventRepository usando PostgreSQL
@@ -288,7 +289,7 @@ func (r *EventRepository) GetByPublicID(ctx context.Context, publicID string) (*
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("event not found: %s", publicID)
+			return nil, fmt.Errorf("%w: %s", repository.ErrEventNotFound, publicID)
 		}
 		return nil, r.handleError(err, "failed to get event by public ID")
 	}

@@ -115,7 +115,9 @@ func (h *TicketTypeHandler) GetTicketType(ctx context.Context, req *osmi.GetTick
 	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, eventID) != nil {
 		return nil, status.Error(codes.NotFound, "ticket type not found")
 	}
-	if (!ticketType.IsActive || ticketType.IsHidden) && h.eventAccess.RequireEventManager(ctx, eventID) != nil {
+	if h.eventAccess.RequireEventManager(ctx, eventID) != nil &&
+		(!ticketType.IsActive || ticketType.IsHidden || ticketType.GetAvailableQuantity() <= 0 ||
+			!ticketType.IsOnSale() || !h.ticketTypeService.PublicSaleOpen(ctx, eventID)) {
 		return nil, status.Error(codes.NotFound, "ticket type not found")
 	}
 
@@ -167,9 +169,11 @@ func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListT
 	}
 	if req.EventId != "" && h.eventAccess.RequireEventManager(ctx, req.EventId) != nil {
 		publicTypes := make([]*entities.TicketType, 0, len(ticketTypes))
-		for _, tt := range ticketTypes {
-			if tt.IsActive && !tt.IsHidden {
-				publicTypes = append(publicTypes, tt)
+		if h.ticketTypeService.PublicSaleOpen(ctx, req.EventId) {
+			for _, tt := range ticketTypes {
+				if tt.IsActive && !tt.IsHidden && tt.GetAvailableQuantity() > 0 && tt.IsOnSale() {
+					publicTypes = append(publicTypes, tt)
+				}
 			}
 		}
 		ticketTypes = publicTypes

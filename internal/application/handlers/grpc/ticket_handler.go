@@ -312,9 +312,10 @@ func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRe
 		return nil, status.Error(codes.Internal, "authorization unavailable")
 	}
 	filter := &ticketdto.TicketFilter{
-		Status:   req.Status,
-		DateFrom: req.DateFrom,
-		DateTo:   req.DateTo,
+		EventPublicID: req.EventId,
+		Status:        req.Status,
+		DateFrom:      req.DateFrom,
+		DateTo:        req.DateTo,
 	}
 
 	pagination := commondto.Pagination{

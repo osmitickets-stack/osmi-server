@@ -535,6 +535,16 @@ func (s *TicketService) ListTickets(ctx context.Context, filter *ticketdto.Ticke
 	}
 
 	if filter != nil {
+		if filter.EventPublicID != "" {
+			event, err := s.eventRepo.GetByPublicID(ctx, filter.EventPublicID)
+			if errors.Is(err, repository.ErrEventNotFound) {
+				return []*entities.Ticket{}, 0, nil
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("resolve ticket event filter: %w", err)
+			}
+			repoFilter.EventID = &event.ID
+		}
 		if filter.EventID != nil {
 			repoFilter.EventID = filter.EventID
 		}

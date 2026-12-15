@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
 )
+
+var ErrEventNotFound = errors.New("event not found")
 
 type EventRepository interface {
 	// CRUD básico
