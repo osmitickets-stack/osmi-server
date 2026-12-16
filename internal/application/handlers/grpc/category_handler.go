@@ -69,7 +69,7 @@ func (h *CategoryHandler) CreateCategory(ctx context.Context, req *osmi.CreateCa
 	// Llamar al servicio - AHORA CREA LA CATEGORÍA DIRECTAMENTE CON EL EVENTO
 	category, err := h.categoryService.CreateCategory(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "category creation failed")
 	}
 
 	// ❌ ELIMINADO: AddEventToCategory - ya no es necesario porque la categoría ya tiene event_id
@@ -89,7 +89,7 @@ func (h *CategoryHandler) GetEventCategories(ctx context.Context, req *osmi.GetE
 	// 🔥 USAR EL NUEVO MÉTODO DEL SERVICIO
 	categories, err := h.categoryService.GetCategoriesByEvent(ctx, req.PublicId, nil)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "categories not found")
 	}
 
 	// Convertir a respuesta

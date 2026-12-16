@@ -68,7 +68,7 @@ func (h *PaymentHandler) CreatePayment(ctx context.Context, req *osmi.CreatePaym
 
 	resp, err := h.paymentService.CreatePayment(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "payment creation failed")
 	}
 
 	// 🔥 Convertir ProviderInstructions a map[string]string

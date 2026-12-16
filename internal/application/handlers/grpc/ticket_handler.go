@@ -490,7 +490,7 @@ func (h *TicketHandler) ValidateTicketCredential(
 		case errors.Is(err, services.ErrCheckInPermissionDenied):
 			return nil, status.Error(codes.PermissionDenied, "not authorized to validate tickets for this event")
 		case errors.Is(err, services.ErrTicketCheckInEventRequired), errors.Is(err, services.ErrTicketCheckInEventInvalid):
-			return nil, status.Error(codes.InvalidArgument, err.Error())
+			return nil, status.Error(codes.InvalidArgument, "invalid event ID")
 		case errors.Is(err, services.ErrTicketCheckInEventNotFound):
 			return nil, status.Error(codes.NotFound, "event not found")
 		case errors.Is(err, services.ErrTicketCheckInWrongEvent):

@@ -86,7 +86,7 @@ func (h *TicketTypeHandler) CreateTicketType(ctx context.Context, req *osmi.Crea
 
 	ticketType, err := h.ticketTypeService.CreateTicketType(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "ticket type could not be created")
 	}
 
 	return h.ticketTypeToProto(ticketType, req.EventId), nil
@@ -165,7 +165,7 @@ func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListT
 	}
 
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "ticket types could not be listed")
 	}
 	if req.EventId != "" && h.eventAccess.RequireEventManager(ctx, req.EventId) != nil {
 		publicTypes := make([]*entities.TicketType, 0, len(ticketTypes))
