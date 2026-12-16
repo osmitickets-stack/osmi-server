@@ -736,6 +736,35 @@ func (r *EventRepository) ListFeatured(ctx context.Context, limit int) ([]*entit
 }
 
 // GetEventCategories obtiene categorías de un evento
+// ActiveTicketCounts returns currently valid sold or checked-in tickets for a
+// page of events in one query. Refunded and cancelled credentials are excluded.
+func (r *EventRepository) ActiveTicketCounts(ctx context.Context, eventIDs []int64) (map[int64]int64, error) {
+	counts := make(map[int64]int64, len(eventIDs))
+	if len(eventIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT event_id, COUNT(*)
+		FROM ticketing.tickets
+		WHERE event_id = ANY($1) AND status IN ('sold', 'checked_in')
+		GROUP BY event_id`, eventIDs)
+	if err != nil {
+		return nil, r.handleError(err, "failed to count active tickets")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, count int64
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, r.handleError(err, "failed to scan active ticket count")
+		}
+		counts[id] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, r.handleError(err, "failed to iterate active ticket counts")
+	}
+	return counts, nil
+}
+
 func (r *EventRepository) GetEventCategories(ctx context.Context, eventID int64) ([]*entities.Category, error) {
 	query := `
 		SELECT c.*

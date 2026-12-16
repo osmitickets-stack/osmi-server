@@ -405,6 +405,16 @@ func (s *EventService) ListEvents(ctx context.Context, filter eventdto.EventFilt
 	return events, total, nil
 }
 
+func (s *EventService) ActiveTicketCounts(ctx context.Context, events []*entities.Event) (map[int64]int64, error) {
+	ids := make([]int64, 0, len(events))
+	for _, event := range events {
+		if event != nil {
+			ids = append(ids, event.ID)
+		}
+	}
+	return s.eventRepo.ActiveTicketCounts(ctx, ids)
+}
+
 // GetEventStats obtiene estadísticas de un evento
 func (s *EventService) GetEventStats(ctx context.Context, eventID string) (*dto.EventStatsResponse, error) {
 	event, err := s.eventRepo.GetByPublicID(ctx, eventID)

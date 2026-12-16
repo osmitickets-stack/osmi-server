@@ -130,7 +130,7 @@ func (h *EventHandler) CreateEvent(ctx context.Context, req *osmi.CreateEventReq
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "event could not be created")
 	}
-	return h.eventToProto(event), nil
+	return h.eventWithTicketCount(ctx, event)
 }
 
 // GetEvent obtiene un evento por su ID público
@@ -147,7 +147,7 @@ func (h *EventHandler) GetEvent(ctx context.Context, req *osmi.GetEventRequest) 
 		return nil, status.Error(codes.NotFound, "event not found")
 	}
 
-	return h.eventToProto(event), nil
+	return h.eventWithTicketCount(ctx, event)
 }
 
 // ListEvents lista eventos con filtros y paginación
@@ -255,10 +255,15 @@ func (h *EventHandler) ListEvents(ctx context.Context, req *osmi.ListEventsReque
 		return nil, status.Error(codes.Internal, "event list unavailable")
 	}
 
+	counts, err := h.eventService.ActiveTicketCounts(ctx, events)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "event ticket counts unavailable")
+	}
+
 	// Convertir entidades a protobuf
 	pbEvents := make([]*osmi.EventResponse, len(events))
 	for i, event := range events {
-		pbEvents[i] = h.eventToProto(event)
+		pbEvents[i] = h.eventToProto(event, counts[event.ID])
 	}
 
 	// Calcular total de páginas
@@ -324,7 +329,7 @@ func (h *EventHandler) UpdateEvent(ctx context.Context, req *osmi.UpdateEventReq
 		return nil, status.Error(codes.InvalidArgument, "event could not be updated")
 	}
 
-	return h.eventToProto(event), nil
+	return h.eventWithTicketCount(ctx, event)
 }
 
 // ============================================================================
@@ -332,7 +337,15 @@ func (h *EventHandler) UpdateEvent(ctx context.Context, req *osmi.UpdateEventReq
 // ============================================================================
 
 // eventToProto convierte una entidad Event a protobuf EventResponse
-func (h *EventHandler) eventToProto(event *entities.Event) *osmi.EventResponse {
+func (h *EventHandler) eventWithTicketCount(ctx context.Context, event *entities.Event) (*osmi.EventResponse, error) {
+	counts, err := h.eventService.ActiveTicketCounts(ctx, []*entities.Event{event})
+	if err != nil {
+		return nil, status.Error(codes.Internal, "event ticket count unavailable")
+	}
+	return h.eventToProto(event, counts[event.ID]), nil
+}
+
+func (h *EventHandler) eventToProto(event *entities.Event, activeTickets int64) *osmi.EventResponse {
 	if event == nil {
 		return nil
 	}
@@ -350,6 +363,7 @@ func (h *EventHandler) eventToProto(event *entities.Event) *osmi.EventResponse {
 		Tags:             []string{},
 		IsActive:         event.Status != "cancelled" && event.Status != "archived",
 		IsPublished:      event.Status == "published" || event.Status == "live",
+		Status:           event.Status,
 		ImageUrl:         helpers.SafeStringPtr(event.CoverImageURL),
 		BannerUrl:        helpers.SafeStringPtr(event.BannerImageURL),
 		CreatedAt:        timestamppb.New(event.CreatedAt),
@@ -371,8 +385,10 @@ func (h *EventHandler) eventToProto(event *entities.Event) *osmi.EventResponse {
 		resp.Longitude = *event.Longitude
 	}
 
-	resp.TotalTickets = 0
-	resp.TicketsSold = 0
+	if activeTickets > 1<<31-1 {
+		activeTickets = 1<<31 - 1
+	}
+	resp.TicketsSold = int32(activeTickets)
 
 	return resp
 }

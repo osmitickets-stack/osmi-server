@@ -20,6 +20,7 @@ type EventRepository interface {
 
 	// Listados con filtros
 	List(ctx context.Context, filter map[string]interface{}, limit, offset int) ([]*entities.Event, int64, error)
+	ActiveTicketCounts(ctx context.Context, eventIDs []int64) (map[int64]int64, error)
 
 	// Búsquedas específicas (las que realmente usas)
 	ListByOrganizer(ctx context.Context, organizerID int64, limit, offset int) ([]*entities.Event, int64, error)
