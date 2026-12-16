@@ -48,6 +48,38 @@ func (r accessOrganizers) FindByID(_ context.Context, id int64) (*entities.Organ
 	}
 	return nil, errors.New("organizer not found")
 }
+func (r accessOrganizers) FindByUserID(_ context.Context, userID int64) ([]*entities.Organizer, error) {
+	if r.organizer != nil && r.organizer.UserID != nil && *r.organizer.UserID == userID {
+		return []*entities.Organizer{r.organizer}, nil
+	}
+	return nil, nil
+}
+
+func TestApprovedOrganizerIDsUsesCurrentApprovalAndAccountState(t *testing.T) {
+	ownerID := int64(61)
+	user := &entities.User{ID: ownerID, IsActive: true}
+	organizer := &entities.Organizer{
+		PublicID: "approved-organizer", UserID: &ownerID, IsActive: true,
+		IsVerifiedField: true, VerificationStatus: "verified", ApprovalStatus: "approved",
+	}
+	access := NewBuyerAuthorizationService(accessUsers{users: map[string]*entities.User{"owner": user}}, nil)
+	access.SetEventManagementRepos(nil, accessOrganizers{organizer: organizer})
+	ctx := osmicontext.WithUserID(context.Background(), "owner")
+	if ids, err := access.ApprovedOrganizerIDs(ctx); err != nil || len(ids) != 1 || ids[0] != organizer.PublicID {
+		t.Fatalf("approved organizer missing: ids=%v err=%v", ids, err)
+	}
+	for _, approval := range []string{"pending", "rejected"} {
+		organizer.ApprovalStatus = approval
+		if ids, err := access.ApprovedOrganizerIDs(ctx); err != nil || len(ids) != 0 {
+			t.Fatalf("%s organizer retained access: ids=%v err=%v", approval, ids, err)
+		}
+	}
+	organizer.ApprovalStatus = "approved"
+	user.IsActive = false
+	if ids, err := access.ApprovedOrganizerIDs(ctx); !errors.Is(err, ErrBuyerAuthenticationRequired) || ids != nil {
+		t.Fatalf("inactive account retained access: ids=%v err=%v", ids, err)
+	}
+}
 
 type accessEvents struct {
 	repository.EventRepository

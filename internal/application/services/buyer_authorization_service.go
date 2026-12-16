@@ -114,6 +114,30 @@ func (s *BuyerAuthorizationService) RequireOrganizer(ctx context.Context, organi
 	return nil
 }
 
+// ApprovedOrganizerIDs resolves the caller's current profiles from PostgreSQL.
+// A JWT claim never grants organizer access, and pending/rejected profiles are
+// excluded even when their old token is still valid.
+func (s *BuyerAuthorizationService) ApprovedOrganizerIDs(ctx context.Context) ([]string, error) {
+	user, err := s.actor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.organizers == nil {
+		return nil, ErrBuyerAccessDenied
+	}
+	organizers, err := s.organizers.FindByUserID(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load account organizers: %w", err)
+	}
+	ids := make([]string, 0, len(organizers))
+	for _, organizer := range organizers {
+		if organizer != nil && organizer.UserID != nil && *organizer.UserID == user.ID && organizer.CanCreateEvents() {
+			ids = append(ids, organizer.PublicID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *BuyerAuthorizationService) RequireEventManager(ctx context.Context, eventPublicID string) error {
 	user, err := s.actor(ctx)
 	if err != nil {

@@ -31,6 +31,21 @@ func NewEventHandler(eventService *services.EventService) *EventHandler {
 	}
 }
 
+func (h *EventHandler) ListMyOrganizers(ctx context.Context, _ *osmi.Empty) (*osmi.MyOrganizerListResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	ids, err := h.eventAccess.ApprovedOrganizerIDs(ctx)
+	if err != nil {
+		return nil, eventAccessError(err)
+	}
+	response := &osmi.MyOrganizerListResponse{Organizers: make([]*osmi.MyOrganizerResponse, 0, len(ids))}
+	for _, id := range ids {
+		response.Organizers = append(response.Organizers, &osmi.MyOrganizerResponse{PublicUuid: id})
+	}
+	return response, nil
+}
+
 // ============================================================================
 // MÉTODOS PRINCIPALES
 //============================================================================

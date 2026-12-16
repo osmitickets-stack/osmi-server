@@ -29,6 +29,10 @@ type endpointBuyerAccess struct{ ownerID int64 }
 
 type deniedEventAccess struct{}
 
+func (deniedEventAccess) ApprovedOrganizerIDs(context.Context) ([]string, error) {
+	return nil, services.ErrBuyerAccessDenied
+}
+
 func (deniedEventAccess) RequireSuperuser(context.Context) error {
 	return services.ErrBuyerAccessDenied
 }

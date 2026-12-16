@@ -20,6 +20,7 @@ type buyerAuthorizer interface {
 }
 
 type eventAuthorizer interface {
+	ApprovedOrganizerIDs(context.Context) ([]string, error)
 	RequireSuperuser(context.Context) error
 	RequireOrganizer(context.Context, string) error
 	RequireEventManager(context.Context, string) error

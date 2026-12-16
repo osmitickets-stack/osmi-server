@@ -23,6 +23,10 @@ type Handler struct {
 	webhookHandler    *WebhookHandler
 }
 
+func (h *Handler) ListMyOrganizers(ctx context.Context, req *osmi.Empty) (*osmi.MyOrganizerListResponse, error) {
+	return h.eventHandler.ListMyOrganizers(ctx, req)
+}
+
 func NewHandler(
 	customerHandler *CustomerHandler,
 	ticketHandler *TicketHandler,
