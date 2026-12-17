@@ -63,6 +63,7 @@ func TestOrderCustomerOwnershipIntegration(t *testing.T) {
 		t.Cleanup(func() {
 			cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 			defer done()
+			_, _ = pool.Exec(cleanup, `DELETE FROM billing.ticket_price_snapshots WHERE order_id=$1`, order.ID)
 			_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id=$1`, order.ID)
 			_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id=$1`, order.ID)
 			_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE id=$1`, order.ID)

@@ -27,6 +27,7 @@ func TestCheckoutAttemptConcurrentReplayIntegration(t *testing.T) {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.payments WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
+		_, _ = pool.Exec(cleanup, `DELETE FROM billing.ticket_price_snapshots WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE customer_email=$1`, email)
@@ -211,6 +212,7 @@ func TestCheckoutAttemptRejectsPartialReservationIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		_, _ = pool.Exec(cleanup, `DELETE FROM billing.ticket_price_snapshots WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id IN (SELECT id FROM billing.orders WHERE customer_email=$1)`, email)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE customer_email=$1`, email)
