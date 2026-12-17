@@ -227,6 +227,8 @@ La matriz integrada del Gateway se amplió con un pedido histórico **pendiente*
 
 **Solicitud interna .22:** `TicketRefundRequestService.Submit` verifica orden por cuenta activa o prueba privada vigente del invitado, resuelve solo UUID públicos de boletos, comprueba propiedad/estado, obtiene centavos de instantáneas persistidas, serializa con pago/orden/boleto y registra folio/auditoría/claim sin bloquear QR. `Approve` exige superusuario efectivo y congela el monto íntegro; `BeginProcessing` vuelve a verificar pago/selección/excepciones, guarda clave de idempotencia y hold antes de cualquier llamada externa. No hay interfaz HTTP ni Stripe invocado. Prueba `TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration` PASS en DB aislada: denegaciones, concurrencia 1/2, importe exacto, QR activo hasta procesamiento, administrador activo y revocado, clave estable. **WIP; A5.1.22 sigue PARCIAL.** Falta rechazo, resolución manual, proveedor simulado, webhooks de extremo a extremo, rutas/contratos/UI y alertas. Históricos sin instantánea no se automatizan.
 
+**Regresión adicional de la solicitud:** la misma prueba aislada confirma que una prueba privada caducada se rechaza y que el hold producido por `BeginProcessing` bloquea el check-in real del repositorio. PASS; no hay operación de Stripe. El historial de la solicitud sigue en WIP.
+
 ## MEJORAS PENDIENTES PARA DESPUÉS DE A5.7
 
 | Mejora | Problema que resolvería | Por qué puede esperar | Componente | Prioridad futura |

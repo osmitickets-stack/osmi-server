@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	orderdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/order"
 	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 )
 
@@ -94,6 +95,16 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	request := NewTicketRefundRequestService(tickets, auth)
 	if _, _, err := request.Submit(ctx, order.PublicID, "", []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("order ID alone requested refund: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.orders SET metadata=jsonb_set(metadata,'{checkout_proof_expires_at}',to_jsonb('2000-01-01T00:00:00Z'::text)) WHERE id=$1`, order.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("expired guest proof requested refund: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.orders SET metadata=jsonb_set(metadata,'{checkout_proof_expires_at}',to_jsonb($2::text)) WHERE id=$1`,
+		order.ID, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{uuid.NewString()}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("unrelated ticket requested refund: %v", err)
@@ -187,6 +198,16 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held || processingAmount != 1000 || key == "" || intent == "" {
 		t.Fatalf("processing did not hold exact ticket before provider call: held=%t amount=%d err=%v", held, processingAmount, err)
+	}
+	checkTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tickets.CheckInTx(ctx, checkTx, issued[0].ID, time.Now(), "qr_code", "isolated", nil); !errors.Is(err, repository.ErrTicketNotAvailable) {
+		t.Fatalf("approved processing hold allowed check-in: %v", err)
+	}
+	if err := checkTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE auth.users SET is_active=false WHERE id=$1`, syntheticAdminID); err != nil {
 		t.Fatal(err)
