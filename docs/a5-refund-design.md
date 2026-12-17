@@ -39,6 +39,8 @@ Progreso focalizado: la instantánea de centavos para compras nuevas y la concil
 
 Un `refund.failed` vinculado pasa a `review_required` y conserva el hold; la sola llegada del webhook no autoriza reabrir el QR. El evento permanece sin conciliación completa hasta verificar por separado el resultado financiero. La repetición del fallo no añade otra auditoría. Falta implementar la resolución manual autorizada que libere el hold únicamente después de esa comprobación.
 
+La solicitud interna ya toma UUID públicos y la prueba de comprador existente, calcula los centavos desde `ticket_price_snapshots` y usa un claim único por boleto. Dos solicitudes concurrentes del mismo invitado generan una sola fila; aprobación administrativa no bloquea QR; el inicio de procesamiento guarda hold y clave estable. Todavía no se expone este flujo por protobuf/Gateway/Front ni se invoca Stripe. La prueba privada de invitados caduca; los pedidos históricos sin prueba/instantánea requieren revisión asistida, no acceso por identificador.
+
 PostgreSQL 18/PostGIS `osmidb_test` con marcador, Stripe simulado, HTTP→Gateway→mTLS→Server y navegador: compra con varios boletos y un PaymentIntent; selección válida e inválida por propietario; invitado con prueba; aprobación/rechazo; check-in y transferencia concurrentes; timeout y reintento de Stripe con misma clave; parcial y total, sucesivos, repetidos y desordenados; externo sin asociación; boleto usado/transferido/evento cancelado/terminado; importes exactos, descuentos/cortesías e históricos; QR/inventario/pagos/auditoría antes y después. No usar Stripe ni clientes reales.
 
 ## Puertas de producción
