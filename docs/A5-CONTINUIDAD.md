@@ -223,6 +223,8 @@ La matriz integrada del Gateway se amplió con un pedido histórico **pendiente*
 
 **Regresión de checkout ligada a las instantáneas:** los fixtures que crean pedidos ahora eliminan solo sus propias instantáneas antes de borrar sus boletos sintéticos. `TestCheckoutAttemptConcurrentReplayIntegration`, `TestCheckoutAttemptUniqueIndexIntegration`, `TestCheckoutAttemptRejectsPartialReservationIntegration` y `TestOrderCustomerOwnershipIntegration` PASS en `osmidb_test`. No se cambió lógica de compras ni se ejecutaron pagos.
 
+**Fallo de proveedor durante refund:** la prueba `TestRefundReconcilesOnlySelectedTicketIntegration` añade `refund.failed` firmado y repetido. Ambos dejan `review_required`, hold vigente y una sola auditoría; el evento no se considera conciliado. PASS en `osmidb_test`. La resolución manual con verificación financiera sigue pendiente.
+
 ## MEJORAS PENDIENTES PARA DESPUÉS DE A5.7
 
 | Mejora | Problema que resolvería | Por qué puede esperar | Componente | Prioridad futura |

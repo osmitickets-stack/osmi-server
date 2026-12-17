@@ -174,6 +174,57 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 	if err := checkTx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// A signed failure is recorded, but the selected credential remains held
+	// until an independent financial review confirms it is safe to reopen.
+	var failedRequestID int64
+	var failedRequestPublicID string
+	if err := pool.QueryRow(ctx, `INSERT INTO billing.refund_requests(order_id,payment_id,reason_code,status,requested_minor,approved_minor,customer_refund_minor,policy_version,provider_idempotency_key)
+		VALUES ($1,$2,'other','processing',1000,1000,1000,'checkout-zero-fees-v1',$3) RETURNING id,public_uuid::text`,
+		orderID, paymentID, fmt.Sprintf("osmi-a5-failure-%d", suffix)).Scan(&failedRequestID, &failedRequestPublicID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		for _, q := range []string{
+			`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
+			`DELETE FROM billing.refund_ticket_holds WHERE request_id=$1`,
+			`DELETE FROM billing.refund_ticket_claims WHERE request_id=$1`,
+			`DELETE FROM billing.refund_request_tickets WHERE request_id=$1`,
+			`DELETE FROM billing.refunds WHERE request_id=$1`,
+			`DELETE FROM billing.refund_requests WHERE id=$1`,
+		} {
+			if _, err := pool.Exec(cleanup, q, failedRequestID); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, err := pool.Exec(ctx, `INSERT INTO billing.refund_request_tickets(request_id,ticket_id,amount_minor) VALUES ($1,$2,1000)`, failedRequestID, ticketIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO billing.refund_ticket_claims(ticket_id,request_id) VALUES ($1,$2)`, ticketIDs[1], failedRequestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO billing.refund_ticket_holds(ticket_id,request_id) VALUES ($1,$2)`, ticketIDs[1], failedRequestID); err != nil {
+		t.Fatal(err)
+	}
+	failed := repository.StripeRefund{ID: fmt.Sprintf("re_a5_failed_%d", suffix), PaymentIntentID: intentID,
+		RequestPublicID: failedRequestPublicID, AmountMinor: 1000, Currency: "MXN", Status: "failed"}
+	if err := repo.ReconcileStripeRefund(ctx, failed); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("failed provider refund was falsely reconciled: %v", err)
+	}
+	if err := repo.ReconcileStripeRefund(ctx, failed); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("duplicate failed refund was falsely reconciled: %v", err)
+	}
+	var failedState string
+	var failureAudits int
+	if err := pool.QueryRow(ctx, `SELECT status,(SELECT count(*) FROM billing.refund_request_audit WHERE request_id=$1 AND to_status='review_required') FROM billing.refund_requests WHERE id=$1`, failedRequestID).Scan(&failedState, &failureAudits); err != nil {
+		t.Fatal(err)
+	}
+	held, err = ticketRepo.IsRefundHeld(ctx, ticketIDs[1])
+	if err != nil || failedState != "review_required" || !held || failureAudits != 1 {
+		t.Fatalf("provider failure reopened or duplicated review: status=%s held=%t audits=%d err=%v", failedState, held, failureAudits, err)
+	}
 	external := repository.StripeRefund{ID: externalRefundID, PaymentIntentID: intentID, AmountMinor: 1000, Currency: "MXN", Status: "succeeded"}
 	if err := repo.ReconcileStripeRefund(ctx, external); !errors.Is(err, repository.ErrRefundReviewRequired) {
 		t.Fatalf("external refund did not require review: %v", err)

@@ -142,18 +142,24 @@ func (r *PaymentRepository) ReconcileStripeRefund(ctx context.Context, input rep
 				return err
 			}
 			if requestID != nil && requestStatus == "processing" {
-				if _, err = tx.Exec(ctx, "UPDATE billing.refund_requests SET status='failed',completed_at=now(),updated_at=now() WHERE id=$1", *requestID); err != nil {
+				// A provider failure is not a reason to reopen entry automatically.
+				// Keep the hold until the financial outcome is independently checked.
+				if _, err = tx.Exec(ctx, "UPDATE billing.refund_requests SET status='review_required',updated_at=now() WHERE id=$1", *requestID); err != nil {
 					return err
 				}
-				if _, err = tx.Exec(ctx, "DELETE FROM billing.refund_ticket_holds WHERE request_id=$1", *requestID); err != nil {
+				if _, err = tx.Exec(ctx, "INSERT INTO billing.refund_request_audit (request_id,from_status,to_status,provider_event_id,note) VALUES ($1,'processing','review_required',$2,'Provider failure; hold retained pending independent verification')", *requestID, input.ID); err != nil {
 					return err
 				}
-				if _, err = tx.Exec(ctx, "DELETE FROM billing.refund_ticket_claims WHERE request_id=$1", *requestID); err != nil {
+				if err = tx.Commit(ctx); err != nil {
 					return err
 				}
-				if _, err = tx.Exec(ctx, "INSERT INTO billing.refund_request_audit (request_id,from_status,to_status,provider_event_id,note) VALUES ($1,'processing','failed',$2,'Signed provider failure')", *requestID, input.ID); err != nil {
+				return repository.ErrRefundReviewRequired
+			}
+			if requestID != nil && requestStatus == "review_required" {
+				if err = tx.Commit(ctx); err != nil {
 					return err
 				}
+				return repository.ErrRefundReviewRequired
 			}
 		}
 		return tx.Commit(ctx)

@@ -37,6 +37,8 @@ El estado técnico del boleto actual (`reserved`, `sold`, `checked_in`, `refunde
 
 Progreso focalizado: la instantánea de centavos para compras nuevas y la conciliación selectiva con dos boletos pasan en PostgreSQL aislado; una devolución externa firmada se registra como excepción sin escoger QR; la repetición del éxito vinculado no duplica auditoría; el hold impide check-in. La capacidad sigue comprometida tras el refund hasta una decisión de reventa por evento, para evitar reventa insegura. Estos resultados no prueban aún el flujo completo comprador→aprobación→Stripe.
 
+Un `refund.failed` vinculado pasa a `review_required` y conserva el hold; la sola llegada del webhook no autoriza reabrir el QR. El evento permanece sin conciliación completa hasta verificar por separado el resultado financiero. La repetición del fallo no añade otra auditoría. Falta implementar la resolución manual autorizada que libere el hold únicamente después de esa comprobación.
+
 PostgreSQL 18/PostGIS `osmidb_test` con marcador, Stripe simulado, HTTP→Gateway→mTLS→Server y navegador: compra con varios boletos y un PaymentIntent; selección válida e inválida por propietario; invitado con prueba; aprobación/rechazo; check-in y transferencia concurrentes; timeout y reintento de Stripe con misma clave; parcial y total, sucesivos, repetidos y desordenados; externo sin asociación; boleto usado/transferido/evento cancelado/terminado; importes exactos, descuentos/cortesías e históricos; QR/inventario/pagos/auditoría antes y después. No usar Stripe ni clientes reales.
 
 ## Puertas de producción
