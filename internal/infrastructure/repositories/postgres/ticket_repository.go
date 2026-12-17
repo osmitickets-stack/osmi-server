@@ -672,6 +672,7 @@ func (r *TicketRepository) Transfer(ctx context.Context, ticketID int64, ownerCu
             status = 'sold',
             updated_at = NOW()
         WHERE id = $4 AND customer_id = $2 AND status = 'sold'
+          AND NOT EXISTS (SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=ticketing.tickets.id)
     `
 	cmdTag, err := r.db.Exec(ctx, query, toCustomerID, ownerCustomerID, transferToken, ticketID, newCredential)
 
@@ -727,6 +728,13 @@ func (r *TicketRepository) Refund(ctx context.Context, ticketID int64) error {
 	}
 
 	return nil
+}
+
+// ValidateTicket valida un ticket por código y hash secreto
+func (r *TicketRepository) IsRefundHeld(ctx context.Context, ticketID int64) (bool, error) {
+	var held bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing.refund_ticket_holds WHERE ticket_id=$1)`, ticketID).Scan(&held)
+	return held, err
 }
 
 // ValidateTicket valida un ticket por código y hash secreto
@@ -1129,6 +1137,7 @@ func (r *TicketRepository) CheckInTx(
 		WHERE id = $5
 		  AND status = 'sold'
 		  AND checked_in_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=ticketing.tickets.id)
 	`
 
 	cmdTag, err := tx.Exec(

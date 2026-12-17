@@ -54,6 +54,7 @@ func TestOrderChargesLockedPriceIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		_, _ = pool.Exec(cleanup, `DELETE FROM billing.ticket_price_snapshots WHERE order_id=$1`, order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id=$1`, order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id=$1`, order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE id=$1`, order.ID)
@@ -64,6 +65,16 @@ func TestOrderChargesLockedPriceIntegration(t *testing.T) {
 	var itemPrice float64
 	if err := pool.QueryRow(ctx, `SELECT unit_price FROM billing.order_items WHERE order_id=$1`, order.ID).Scan(&itemPrice); err != nil || itemPrice != 25 {
 		t.Fatalf("persisted item price differs from locked price: %v, %v", itemPrice, err)
+	}
+	var ticketMinor, orderMinor int64
+	var policy string
+	if err := pool.QueryRow(ctx, `SELECT s.paid_minor,round(o.total_amount*100)::bigint,s.policy_version
+		FROM billing.ticket_price_snapshots s JOIN billing.orders o ON o.id=s.order_id
+		WHERE s.ticket_id=$1`, tickets[0].ID).Scan(&ticketMinor, &orderMinor, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if ticketMinor != 2500 || orderMinor != ticketMinor || policy != "checkout-zero-fees-v1" {
+		t.Fatalf("ticket price snapshot mismatch: ticket=%d order=%d policy=%s", ticketMinor, orderMinor, policy)
 	}
 }
 
@@ -137,6 +148,7 @@ func TestConcurrentPriceEditUsesCommittedLockedPriceIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		_, _ = pool.Exec(cleanup, `DELETE FROM billing.ticket_price_snapshots WHERE order_id=$1`, completed.order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.tickets WHERE order_id=$1`, completed.order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.order_items WHERE order_id=$1`, completed.order.ID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM billing.orders WHERE id=$1`, completed.order.ID)

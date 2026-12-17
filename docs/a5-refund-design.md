@@ -1,0 +1,44 @@
+# A5.1.22 — Reembolsos vinculados a boletos (diseño en curso)
+
+Estado: **WIP local, no autorizado para producción**. Esta regla sustituye la decisión anterior de tratar todos los reembolsos parciales como casos manuales. No implica activar tarifas ni devolver dinero real.
+
+## Hechos del sistema actual
+
+- Cada boleto tiene `ticketing.tickets.public_uuid` estable, `order_id`, `ticket_type_id`, propietario actual y precio final `NUMERIC(12,2)`; el QR está asociado al boleto. Una orden puede tener varios boletos y un único PaymentIntent.
+- `billing.orders` almacena subtotal, impuestos, cargo de servicio, descuento y total en `NUMERIC(15,2)`. `billing.order_items` agrupa boletos por tipo. Hoy el checkout acepta MXN y fija cargos/descuentos de orden en cero. El código WIP ya toma el monto de Stripe de `round(total_amount*100)::bigint` persistido, pero otras entidades Go aún usan `float64`; la activación de tarifas requiere revisar todos esos cálculos.
+- `billing.refunds` ya conserva pago, orden, importe, estado e ID del proveedor, pero no una solicitud pública ni la asignación económica por boleto. El contrato protobuf no expone solicitudes de reembolso. El repositorio de refund existente no representa todavía el flujo por boleto.
+- La transferencia cambia el propietario del boleto, pero conserva su pedido y pago de origen. Un QR transferido se rota; check-in y validación requieren un boleto vigente. Un reembolso debe comprobar por separado pagador, dueño actual y solicitante.
+- Las migraciones locales 19/20 (solo en `osmidb_test`) añadieron unicidad de `provider_refund_id`, estado de conciliación, solicitudes, selección de boletos, instantáneas monetarias y holds. El código WIP implementa solo la conciliación selectiva y el bloqueo de QR; **aún no cumple** el flujo completo de solicitud/aprobación/proveedor/interfaz y no debe promoverse ni tomarse como PASS.
+
+## Invariantes del flujo objetivo
+
+1. La solicitud tiene UUID/folio público propio y filas de boletos seleccionados por UUID público. Server resuelve IDs internos, comprueba propiedad/autorización, orden, pago, estado y precio; Front no envía un importe decisivo.
+2. El importe atribuible a cada boleto se fija al comprar, en centavos/NUMERIC y con versión de política. Las tarifas propuestas (10 %, MXN 7 por boleto, MXN 7 por pago) quedan **desactivadas**. Base, IVA, reparto de cargos de transacción, promociones, redondeo, costos reales y responsabilidad requieren decisión comercial/jurídica; no se aplican retroactivamente.
+3. `requested` no bloquea el QR. Solo el paso autorizado a `processing`, con la selección y monto congelados, crea un bloqueo transaccional para los boletos elegidos. Validate, Check-in y Transfer deben observar ese bloqueo. Si el proveedor falla, se reconcilia primero el resultado financiero; no se libera el QR por un error de red ambiguo.
+4. Stripe se llama con clave de idempotencia derivada de la solicitud persistida. El registro `processing` y la clave se guardan antes de llamar; tras timeout se consulta o reintenta la misma operación, nunca se crea otra devolución ciega. `refund.created`/`updated`/`failed` se asocian por ID de reembolso/PaymentIntent/solicitud y solo marcan el evento procesado después del efecto transaccional obligatorio.
+5. En `succeeded`, únicamente los boletos asociados pasan a `refunded`, sus QR dejan de validar y el inventario se ajusta según estado/evento. Los demás boletos, transferidos o no, permanecen intactos. La revocación conserva el historial de check-in/transferencia y la evidencia financiera.
+6. Un reembolso externo sin solicitud/boletos verificables entra a una excepción persistente `review_required` con responsable, antigüedad visible y procedimiento auditable. No se adivina por importe. La revisión manual permite asociar boletos concretos y cerrar el caso con decisión registrada.
+7. El total reembolsado del pago nunca supera lo cobrado; solicitudes concurrentes sobre un mismo boleto se serializan con bloqueo y restricciones. Los históricos sin desglose fiable se derivan a revisión, sin recalcular precios ya pagados.
+
+## Estados y autorización
+
+Solicitud: `requested → approved/rejected → processing → succeeded/failed/review_required`. Un rechazo deja el QR intacto. Aprobación y resolución manual requieren rol financiero autorizado y auditoría. La cuenta compradora puede pedir y consultar solo solicitudes propias; un invitado necesita una prueba de titularidad independiente del ID de pedido y del ID de Stripe. Una cuenta registrada posterior no adquiere automáticamente el pedido invitado. La devolución al método original se hace solo mediante Stripe tras habilitar el flujo bajo revisión legal.
+
+El estado técnico del boleto actual (`reserved`, `sold`, `checked_in`, `refunded`, etc.) permanece. Un bloqueo de reembolso es separado del estado del boleto para permitir despliegue aditivo y evitar que una solicitud pendiente lo invalide. La operación de check-in debe serializarse con la activación del bloqueo sobre la misma fila de boleto.
+
+## Compatibilidad y alcance de migraciones
+
+- Mantener las migraciones 19 y 20 WIP como base de unicidad, excepción, solicitud, selección de boletos, instantánea inmutable y auditoría. Ya se aplicaron solo a `osmidb_test`; cualquier ajuste posterior debe ir en una migración nueva. No cambiar migraciones 1–18.
+- La instantánea debe cuadrar exactamente con `orders.total_amount` para pedidos nuevos. En pedidos históricos sin desglose íntegro, bloquear automatización y permitir revisión autorizada.
+- No sumar ni restar automáticamente cargos propuestos al checkout actual. Antes de activar nuevas tarifas se aprobará versión de política, propietario económico, IVA y asignación por boleto/orden/transacción.
+- Protobuf agregará métodos y mensajes nuevos sin renumerar campos existentes; Gateway y Front consumirán IDs públicos y respuestas privadas `no-store`.
+
+## Pruebas de cierre pendientes
+
+Progreso focalizado: la instantánea de centavos para compras nuevas y la conciliación selectiva con dos boletos pasan en PostgreSQL aislado; una devolución externa firmada se registra como excepción sin escoger QR; la repetición del éxito vinculado no duplica auditoría; el hold impide check-in. La capacidad sigue comprometida tras el refund hasta una decisión de reventa por evento, para evitar reventa insegura. Estos resultados no prueban aún el flujo completo comprador→aprobación→Stripe.
+
+PostgreSQL 18/PostGIS `osmidb_test` con marcador, Stripe simulado, HTTP→Gateway→mTLS→Server y navegador: compra con varios boletos y un PaymentIntent; selección válida e inválida por propietario; invitado con prueba; aprobación/rechazo; check-in y transferencia concurrentes; timeout y reintento de Stripe con misma clave; parcial y total, sucesivos, repetidos y desordenados; externo sin asociación; boleto usado/transferido/evento cancelado/terminado; importes exactos, descuentos/cortesías e históricos; QR/inventario/pagos/auditoría antes y después. No usar Stripe ni clientes reales.
+
+## Puertas de producción
+
+No iniciar liberación hasta que .22 y .23 tengan PASS local y .25 revise compatibilidad de cinco repositorios, CI, migraciones 19+, backups, contrato Stripe real solo en lectura, alertas de excepciones, feature flag, imagen inmutable, orden de despliegue y reversión que no rehabilite QR reembolsados. Autorización independiente para cualquier cambio productivo.

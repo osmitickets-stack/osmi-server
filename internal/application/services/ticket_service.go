@@ -348,6 +348,14 @@ func (s *TicketService) CheckInTicket(
 		result.Result = "WRONG_EVENT"
 		return result, nil
 	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
+	if held {
+		result.Result = "REFUND_PROCESSING"
+		return result, nil
+	}
 
 	// Defensa ante datos inconsistentes además del status.
 	if ticket.Status == string(enums.TicketStatusCheckedIn) ||
@@ -933,6 +941,10 @@ func (s *TicketService) VerifyTicketCredential(
 	if err != nil {
 		return nil, err
 	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
 
 	result := &ticketdto.TicketCredentialValidationResponse{
 		Authentic:       true,
@@ -949,8 +961,12 @@ func (s *TicketService) VerifyTicketCredential(
 
 	switch ticket.Status {
 	case string(enums.TicketStatusSold):
-		result.CanCheckIn = true
-		result.Result = "VALID"
+		if held {
+			result.Result = "REFUND_PROCESSING"
+		} else {
+			result.CanCheckIn = true
+			result.Result = "VALID"
+		}
 
 	case string(enums.TicketStatusCheckedIn):
 		result.Result = "ALREADY_CHECKED_IN"

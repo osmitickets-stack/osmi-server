@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/email"
 	postgres "github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
@@ -58,6 +61,7 @@ func TestHandleWebhookConcurrentSameEventIsIdempotent(t *testing.T) {
 	)
 
 	service.SetTicketEmailOutbox(email.NewTicketEmailOutbox(pool))
+	service.SetRefundReconciliationEnabled(true) // isolated test only
 
 	suffix := time.Now().UnixNano()
 
@@ -694,4 +698,69 @@ func TestHandleWebhookConcurrentSameEventIsIdempotent(t *testing.T) {
 		reservedQuantity,
 		availableQuantity,
 	)
+
+	// A provider refund without a verified ticket-level request is a durable
+	// financial exception. The signed event must remain unprocessed, and a
+	// matching amount must never select or revoke a ticket by inference.
+	refundID := fmt.Sprintf("re_a5_external_%d", suffix)
+	refundEventID := fmt.Sprintf("evt_a5_external_%d", suffix)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM billing.refunds WHERE payment_id=$1`, paymentID)
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM audit.stripe_events WHERE event_id=$1`, refundEventID)
+	})
+	body, err := json.Marshal(map[string]any{
+		"id": refundEventID, "object": "event", "type": "refund.updated",
+		"data": map[string]any{"object": map[string]any{
+			"id": refundID, "object": "refund", "payment_intent": paymentIntentID,
+			"amount": 500, "currency": "mxn", "status": "succeeded",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.SetRefundReconciliationEnabled(false)
+	if err := service.HandleWebhook(ctx, body, testStripeSignature(body, webhookSecret, time.Now().Unix())); err == nil {
+		t.Fatal("disabled ticket refund reconciliation accepted a provider event")
+	}
+	var disabledRefunds int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM billing.refunds WHERE provider_refund_id=$1`, refundID).Scan(&disabledRefunds); err != nil {
+		t.Fatal(err)
+	}
+	if disabledRefunds != 0 {
+		t.Fatal("disabled refund path changed the financial ledger")
+	}
+	service.SetRefundReconciliationEnabled(true)
+	if err := service.HandleWebhook(ctx, body, testStripeSignature(body, webhookSecret, time.Now().Unix())); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("external refund was not held for ticket review: %v", err)
+	}
+	if got := refundState(t, ctx, pool, paymentID, orderID, ticketID, ticketTypeID); got != "succeeded|review_required|completed|partially_refunded|partially_refunded|sold|1" {
+		t.Fatalf("external refund changed the ticket or lost financial state: %s", got)
+	}
+	var refundProcessed bool
+	if err := pool.QueryRow(ctx, `SELECT processed_at IS NOT NULL FROM audit.stripe_events WHERE event_id=$1`, refundEventID).Scan(&refundProcessed); err != nil {
+		t.Fatal(err)
+	}
+	if refundProcessed {
+		t.Fatal("external refund event was falsely marked reconciled")
+	}
+}
+
+func refundState(t *testing.T, ctx context.Context, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, paymentID, orderID, ticketID, ticketTypeID int64) string {
+	t.Helper()
+	var provider, review, order, orderPayment, payment, ticket string
+	var sold int64
+	err := pool.QueryRow(ctx, `SELECT (SELECT status FROM billing.refunds WHERE payment_id=$1 ORDER BY id LIMIT 1),
+		(SELECT reconciliation_status FROM billing.refunds WHERE payment_id=$1 ORDER BY id LIMIT 1),
+		(SELECT status::text FROM billing.orders WHERE id=$2),(SELECT payment_status FROM billing.orders WHERE id=$2),
+		(SELECT status FROM billing.payments WHERE id=$1),(SELECT status::text FROM ticketing.tickets WHERE id=$3),
+		(SELECT sold_quantity FROM ticketing.ticket_types WHERE id=$4)`, paymentID, orderID, ticketID, ticketTypeID).
+		Scan(&provider, &review, &order, &orderPayment, &payment, &ticket, &sold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d", provider, review, order, orderPayment, payment, ticket, sold)
 }

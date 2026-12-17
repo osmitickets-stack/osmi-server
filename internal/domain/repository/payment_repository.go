@@ -3,6 +3,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,8 @@ import (
 	paymentdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/payment"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
 )
+
+var ErrRefundReviewRequired = errors.New("provider refund requires ticket reconciliation")
 
 // PaymentRepository define operaciones para pagos
 type PaymentRepository interface {
@@ -53,4 +56,17 @@ type PaymentRepository interface {
 	SaveStripeEvent(ctx context.Context, eventID, eventType string, payload []byte) (bool, error)
 	IsStripeEventProcessed(ctx context.Context, eventID string) (bool, error)
 	MarkStripeEventProcessed(ctx context.Context, eventID string) error
+	ReconcileStripeRefund(ctx context.Context, refund StripeRefund) error
+}
+
+// StripeRefund contains only the signed provider fields needed by the ledger.
+// AmountMinor is in Stripe's minor units; current OSMI checkout accepts MXN.
+type StripeRefund struct {
+	ID              string
+	PaymentIntentID string
+	RequestPublicID string
+	AmountMinor     int64
+	Currency        string
+	Status          string
+	Reason          string
 }

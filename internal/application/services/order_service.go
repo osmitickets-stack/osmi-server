@@ -382,6 +382,26 @@ func (s *OrderService) CreateOrder(
 				err,
 			)
 		}
+		// Freeze the amount actually persisted for this ticket. Current
+		// checkout has no extra fees or discounts; future pricing versions
+		// must allocate them before enabling a new policy.
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.ticket_price_snapshots
+			(ticket_id,order_id,currency,face_minor,paid_minor,policy_version)
+			SELECT id,order_id,currency,round(final_price*100)::bigint,
+				round(final_price*100)::bigint,'checkout-zero-fees-v1'
+			FROM ticketing.tickets WHERE id=$1 AND order_id=$2`, ticket.ID, order.ID); err != nil {
+			return nil, nil, fmt.Errorf("failed to snapshot ticket price: %w", err)
+		}
+	}
+	var allocatedMinor, orderMinor int64
+	if err := tx.QueryRow(ctx, `SELECT
+		coalesce((SELECT sum(paid_minor) FROM billing.ticket_price_snapshots WHERE order_id=$1),0),
+		round(total_amount*100)::bigint FROM billing.orders WHERE id=$1`, order.ID).
+		Scan(&allocatedMinor, &orderMinor); err != nil {
+		return nil, nil, fmt.Errorf("failed to verify ticket price allocation: %w", err)
+	}
+	if allocatedMinor != orderMinor || allocatedMinor <= 0 {
+		return nil, nil, fmt.Errorf("ticket amounts do not equal the persisted order total")
 	}
 
 	if err := tx.Commit(ctx); err != nil {
