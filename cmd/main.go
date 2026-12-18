@@ -194,8 +194,11 @@ func main() {
 	// A5.1.22 remains disabled by default. Production enablement requires a
 	// separate reviewed release after provider execution and reconciliation pass.
 	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
+		refundService := services.NewTicketRefundRequestService(ticketRepo, buyerAuthorization)
+		refundService.SetExecutionProvider(stripeClient, paymentRepo)
+		paymentService.SetRefundReconciliationEnabled(true)
 		handler.SetTicketRefundHandler(handlersgrpc.NewTicketRefundHandler(
-			services.NewTicketRefundRequestService(ticketRepo, buyerAuthorization),
+			refundService,
 		))
 	}
 

@@ -41,9 +41,39 @@ func (h *Handler) GetTicketRefund(ctx context.Context, req *osmi.GetTicketRefund
 	}
 	view, err := h.refundHandler.service.Get(ctx, req.GetFolio(), req.GetCheckoutProof())
 	if err != nil {
-		return nil, status.Error(codes.NotFound, "refund request is unavailable")
+		view, err = h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
+		if err != nil {
+			return nil, status.Error(codes.NotFound, "refund request is unavailable")
+		}
 	}
 	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) ListRefundEligibleTickets(ctx context.Context, req *osmi.ListRefundEligibleTicketsRequest) (*osmi.ListRefundEligibleTicketsResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	page, size := int(req.GetPage()), int(req.GetPageSize())
+	if page == 0 {
+		page = 1
+	}
+	if size == 0 {
+		size = 20
+	}
+	items, nextPage, err := h.refundHandler.service.ListEligible(ctx, req.GetOrderId(), req.GetCheckoutProof(), page, size)
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "eligible tickets are unavailable")
+	}
+	response := &osmi.ListRefundEligibleTicketsResponse{NextPage: int32(nextPage)}
+	for _, item := range items {
+		response.Tickets = append(response.Tickets, &osmi.RefundEligibleTicket{
+			TicketId: item.TicketID, OrderId: item.OrderID, EventName: item.EventName,
+			EventStatus: item.EventStatus, EventEndsAt: timestamppb.New(item.EventEndsAt),
+			Currency: item.Currency, PaidMinor: item.PaidMinor,
+			VoluntaryAvailable: item.VoluntaryAvailable,
+		})
+	}
+	return response, nil
 }
 
 func (h *Handler) ApproveTicketRefund(ctx context.Context, req *osmi.ApproveTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
@@ -70,6 +100,22 @@ func (h *Handler) RejectTicketRefund(ctx context.Context, req *osmi.RejectTicket
 	view, err := h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
 	if err != nil {
 		return nil, status.Error(codes.Internal, "refund rejection receipt is unavailable")
+	}
+	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) ProcessTicketRefund(ctx context.Context, req *osmi.ProcessTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.ExecuteProviderRefund(ctx, req.GetFolio()); err != nil {
+		// A network timeout can follow provider acceptance. Preserve the hold and
+		// tell the operator to reconcile the same folio before another action.
+		return nil, status.Error(codes.FailedPrecondition, "refund outcome requires reconciliation")
+	}
+	view, err := h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "refund status is unavailable")
 	}
 	return ticketRefundResponse(view), nil
 }

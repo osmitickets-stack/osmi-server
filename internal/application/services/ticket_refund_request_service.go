@@ -99,6 +99,84 @@ type TicketRefundViewItem struct {
 	AmountMinor int64
 }
 
+type RefundEligibleTicket struct {
+	TicketID, OrderID, EventName, EventStatus, Currency string
+	EventEndsAt                                         time.Time
+	PaidMinor                                           int64
+	VoluntaryAvailable                                  bool
+}
+
+// ListEligible returns at most 100 private, already-paid ticket snapshots per
+// page. An order UUID alone never authorizes a guest request; an account list
+// is derived only from the active account identity.
+func (s *TicketRefundRequestService) ListEligible(ctx context.Context, orderPublicID, guestProof string, page, pageSize int) ([]RefundEligibleTicket, int, error) {
+	if s == nil || s.tickets == nil || s.access == nil || page < 1 || page > 10000 || pageSize < 1 || pageSize > 100 {
+		return nil, 0, ErrTicketRefundUnavailable
+	}
+	var predicate string
+	var arg any
+	if orderPublicID != "" {
+		parsed, err := uuid.Parse(orderPublicID)
+		if err != nil || parsed.String() != orderPublicID || s.access.RequireOrderAccess(ctx, orderPublicID, guestProof) != nil {
+			return nil, 0, ErrTicketRefundUnavailable
+		}
+		predicate, arg = "o.public_uuid=$1", parsed
+	} else {
+		customerID, err := s.access.CurrentCustomerID(ctx)
+		if err != nil {
+			return nil, 0, ErrTicketRefundUnavailable
+		}
+		predicate, arg = "o.customer_id=$1", customerID
+	}
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback(ctx)
+	query := `SELECT t.public_uuid::text,o.public_uuid::text,e.name,e.status::text,e.ends_at,
+		o.currency::text,s.paid_minor,s.event_ends_at_at_sale
+		FROM ticketing.tickets t JOIN billing.orders o ON o.id=t.order_id
+		JOIN billing.ticket_price_snapshots s ON s.ticket_id=t.id AND s.order_id=o.id
+		JOIN ticketing.events e ON e.id=t.event_id
+		LEFT JOIN billing.refund_ticket_claims c ON c.ticket_id=t.id
+		WHERE ` + predicate + ` AND o.status='completed' AND o.payment_status IN ('paid','partially_refunded')
+		AND t.status='sold' AND t.transferred_at IS NULL AND c.ticket_id IS NULL
+		AND s.paid_minor>0 AND s.policy_version='checkout-zero-fees-v1'
+		AND EXISTS (SELECT 1 FROM billing.payments p WHERE p.order_id=o.id AND p.status IN ('completed','partially_refunded'))
+		AND NOT EXISTS (SELECT 1 FROM billing.refunds r JOIN billing.payments p ON p.id=r.payment_id
+			WHERE p.order_id=o.id AND r.reconciliation_status='review_required')
+		ORDER BY t.id DESC LIMIT $2 OFFSET $3`
+	rows, err := tx.Query(ctx, query, arg, pageSize+1, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	var result []RefundEligibleTicket
+	for rows.Next() {
+		var item RefundEligibleTicket
+		var saleEnd *time.Time
+		if err := rows.Scan(&item.TicketID, &item.OrderID, &item.EventName, &item.EventStatus,
+			&item.EventEndsAt, &item.Currency, &item.PaidMinor, &saleEnd); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		item.VoluntaryAvailable = saleEnd != nil && time.Now().Before(*saleEnd) &&
+			time.Now().Before(item.EventEndsAt) &&
+			(item.EventStatus == "published" || item.EventStatus == "sold_out" || item.EventStatus == "live")
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, err
+	}
+	rows.Close()
+	nextPage := 0
+	if len(result) > pageSize {
+		result = result[:pageSize]
+		nextPage = page + 1
+	}
+	return result, nextPage, tx.Commit(ctx)
+}
+
 // Get lets a buyer inspect a refund only after proving access to its order.
 // The same generic error is used for an unknown folio and denied access.
 func (s *TicketRefundRequestService) Get(ctx context.Context, folio, guestProof string) (*TicketRefundView, error) {

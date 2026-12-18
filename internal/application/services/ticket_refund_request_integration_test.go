@@ -148,6 +148,17 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID, issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("duplicate ticket selection accepted: %v", err)
 	}
+	if _, _, err := request.ListEligible(ctx, order.PublicID, "", 1, 20); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("order ID alone listed refundable tickets: %v", err)
+	}
+	eligible, nextPage, err := request.ListEligible(ctx, order.PublicID, proof, 1, 20)
+	if err != nil || nextPage != 0 || len(eligible) != 1 || eligible[0].TicketID != issued[0].PublicID ||
+		eligible[0].OrderID != order.PublicID || eligible[0].PaidMinor != 1000 || !eligible[0].VoluntaryAvailable {
+		t.Fatalf("private eligible ticket list is incorrect: %+v next=%d err=%v", eligible, nextPage, err)
+	}
+	if _, _, err := request.ListEligible(ctx, "", "", 1, 20); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("anonymous account list exposed tickets: %v", err)
+	}
 	var eventID int64
 	var originalStart, originalEnd time.Time
 	if err := pool.QueryRow(ctx, `SELECT e.id,e.starts_at,e.ends_at FROM ticketing.events e
@@ -159,6 +170,10 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("ended event accepted ordinary voluntary refund: %v", err)
+	}
+	endedOptions, _, err := request.ListEligible(ctx, order.PublicID, proof, 1, 20)
+	if err != nil || len(endedOptions) != 1 || endedOptions[0].VoluntaryAvailable {
+		t.Fatalf("ended event offered voluntary refund: %+v err=%v", endedOptions, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET starts_at=$2,ends_at=$3,status='completed' WHERE id=$1`, eventID, originalStart, originalEnd); err != nil {
 		t.Fatal(err)
@@ -229,6 +244,10 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held || rejectedState != "rejected" || rejectedClaims != 0 {
 		t.Fatalf("rejection did not release only claim: status=%s claims=%d held=%t err=%v", rejectedState, rejectedClaims, held, err)
 	}
+	eligible, _, err = request.ListEligible(ctx, order.PublicID, proof, 1, 20)
+	if err != nil || len(eligible) != 1 {
+		t.Fatalf("rejection did not restore eligible option: %+v err=%v", eligible, err)
+	}
 	type outcome struct {
 		folio  string
 		amount int64
@@ -281,6 +300,10 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if state != "requested" || selectedAmount != 1000 || holds != 0 || claims != 1 || ticketState != "sold" || orderState != "completed" {
 		t.Fatalf("new request changed ticket or payment: %s/%d holds=%d claims=%d ticket=%s order=%s", state, selectedAmount, holds, claims, ticketState, orderState)
+	}
+	eligible, _, err = request.ListEligible(ctx, order.PublicID, proof, 1, 20)
+	if err != nil || len(eligible) != 0 {
+		t.Fatalf("claimed ticket remained eligible for duplicate request: %+v err=%v", eligible, err)
 	}
 	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("second live request for same ticket accepted: %v", err)

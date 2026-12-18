@@ -1,14 +1,44 @@
 package payment
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/stripe/stripe-go/v83"
 	"github.com/stripe/stripe-go/v83/paymentintent"
+	"github.com/stripe/stripe-go/v83/refund"
 )
 
 type StripeClient struct {
 	secretKey string
+}
+
+// CreateRefund is reachable only through the A5.1.22 feature-gated executor.
+// The service persists the key and ticket hold before this network call.
+func (c *StripeClient) CreateRefund(ctx context.Context, paymentIntent string, amountMinor int64, idempotencyKey, requestFolio string) (repository.StripeRefund, error) {
+	if c == nil || c.secretKey == "" || paymentIntent == "" || amountMinor <= 0 || idempotencyKey == "" || requestFolio == "" {
+		return repository.StripeRefund{}, fmt.Errorf("refund provider configuration unavailable")
+	}
+	params := &stripe.RefundParams{
+		Amount: stripe.Int64(amountMinor), PaymentIntent: stripe.String(paymentIntent),
+		Metadata: map[string]string{"osmi_refund_request": requestFolio},
+	}
+	params.Context = ctx
+	params.SetIdempotencyKey(idempotencyKey)
+	result, err := refund.New(params)
+	if err != nil {
+		return repository.StripeRefund{}, err
+	}
+	if result == nil || result.PaymentIntent == nil {
+		return repository.StripeRefund{}, fmt.Errorf("refund provider returned incomplete identity")
+	}
+	return repository.StripeRefund{
+		ID: result.ID, PaymentIntentID: result.PaymentIntent.ID,
+		RequestPublicID: result.Metadata["osmi_refund_request"],
+		AmountMinor:     result.Amount, Currency: string(result.Currency),
+		Status: string(result.Status), Reason: string(result.Reason),
+	}, nil
 }
 
 func NewStripeClient(secretKey string) *StripeClient {
