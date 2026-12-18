@@ -107,7 +107,7 @@ func (s *OrderService) CreateOrder(
 		customerID = &id
 	}
 
-	var totalAmount float64
+	var totalMinor int64
 	var tickets []*entities.Ticket
 	var orderItems []*entities.OrderItem
 
@@ -229,19 +229,29 @@ func (s *OrderService) CreateOrder(
 		// The public lookup happened before the inventory lock. Read the
 		// financial fields while holding that lock so an organizer's concurrent
 		// price edit cannot produce a charge based on stale ticket data.
-		var unitPrice, taxRate float64
+		var taxRate float64
+		var unitMinor int64
 		var currency string
 		var eventID int64
 		if err := tx.QueryRow(ctx, `
-			SELECT base_price, currency, tax_rate, event_id
+			SELECT round(base_price*100)::bigint, currency, tax_rate, event_id
 			FROM ticketing.ticket_types WHERE id=$1
-		`, ticketType.ID).Scan(&unitPrice, &currency, &taxRate, &eventID); err != nil {
+		`, ticketType.ID).Scan(&unitMinor, &currency, &taxRate, &eventID); err != nil {
 			return nil, nil, fmt.Errorf("load locked ticket price: %w", err)
 		}
 		if !strings.EqualFold(currency, "MXN") {
 			return nil, nil, fmt.Errorf("ticket currency is unavailable for MXN checkout")
 		}
-		itemTotal := unitPrice * float64(item.Quantity)
+		if unitMinor < 0 || item.Quantity <= 0 || unitMinor > (1<<62)/int64(item.Quantity) {
+			return nil, nil, fmt.Errorf("ticket amount is unavailable")
+		}
+		unitPrice := float64(unitMinor) / 100 // legacy DTO; database cents are authoritative
+		itemMinor := unitMinor * int64(item.Quantity)
+		itemTotal := float64(itemMinor) / 100
+		if itemMinor > (1<<63-1)-totalMinor {
+			return nil, nil, fmt.Errorf("order amount is unavailable")
+		}
+		totalMinor += itemMinor
 
 		orderItems = append(
 			orderItems,
@@ -308,9 +318,9 @@ func (s *OrderService) CreateOrder(
 				ticket,
 			)
 
-			totalAmount += ticket.FinalPrice
 		}
 	}
+	totalAmount := float64(totalMinor) / 100
 
 	paymentMethodStr := ""
 
@@ -386,10 +396,12 @@ func (s *OrderService) CreateOrder(
 		// checkout has no extra fees or discounts; future pricing versions
 		// must allocate them before enabling a new policy.
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.ticket_price_snapshots
-			(ticket_id,order_id,currency,face_minor,paid_minor,policy_version)
-			SELECT id,order_id,currency,round(final_price*100)::bigint,
-				round(final_price*100)::bigint,'checkout-zero-fees-v1'
-			FROM ticketing.tickets WHERE id=$1 AND order_id=$2`, ticket.ID, order.ID); err != nil {
+			(ticket_id,order_id,currency,face_minor,paid_minor,policy_version,
+			 event_ends_at_at_sale,event_timezone_at_sale)
+			SELECT t.id,t.order_id,t.currency,round(t.final_price*100)::bigint,
+				round(t.final_price*100)::bigint,'checkout-zero-fees-v1',e.ends_at,e.timezone
+			FROM ticketing.tickets t JOIN ticketing.events e ON e.id=t.event_id
+			WHERE t.id=$1 AND t.order_id=$2`, ticket.ID, order.ID); err != nil {
 			return nil, nil, fmt.Errorf("failed to snapshot ticket price: %w", err)
 		}
 	}

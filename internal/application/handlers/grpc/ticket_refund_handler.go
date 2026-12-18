@@ -1,0 +1,94 @@
+package grpc
+
+import (
+	"context"
+
+	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
+	"github.com/osmitickets-stack/osmi-server/internal/application/services"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// TicketRefundHandler exposes only public identifiers. Service methods enforce
+// ownership and active administrator authorization again at the database edge.
+type TicketRefundHandler struct {
+	service *services.TicketRefundRequestService
+}
+
+func NewTicketRefundHandler(service *services.TicketRefundRequestService) *TicketRefundHandler {
+	return &TicketRefundHandler{service: service}
+}
+
+func (h *Handler) SubmitTicketRefund(ctx context.Context, req *osmi.SubmitTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	folio, _, err := h.refundHandler.service.Submit(ctx, req.GetOrderId(), req.GetCheckoutProof(), req.GetTicketIds(), req.GetReasonCode())
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund request is unavailable")
+	}
+	view, err := h.refundHandler.service.Get(ctx, folio, req.GetCheckoutProof())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "refund request receipt is unavailable")
+	}
+	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) GetTicketRefund(ctx context.Context, req *osmi.GetTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	view, err := h.refundHandler.service.Get(ctx, req.GetFolio(), req.GetCheckoutProof())
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "refund request is unavailable")
+	}
+	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) ApproveTicketRefund(ctx context.Context, req *osmi.ApproveTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.Approve(ctx, req.GetFolio(), req.GetEconomicResponsibility()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund approval is unavailable")
+	}
+	view, err := h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "refund approval receipt is unavailable")
+	}
+	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) RejectTicketRefund(ctx context.Context, req *osmi.RejectTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.Reject(ctx, req.GetFolio(), req.GetExplanation()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund rejection is unavailable")
+	}
+	view, err := h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "refund rejection receipt is unavailable")
+	}
+	return ticketRefundResponse(view), nil
+}
+
+func ticketRefundResponse(view *services.TicketRefundView) *osmi.TicketRefundResponse {
+	result := &osmi.TicketRefundResponse{
+		Folio: view.Folio, OrderId: view.OrderID, ReasonCode: view.Reason,
+		Status: view.Status, RequestedMinor: view.RequestedMinor,
+		ApprovedMinor: view.ApprovedMinor, Currency: view.Currency,
+		RejectionReason: view.RejectionReason, RequestedAt: timestamppb.New(view.RequestedAt),
+	}
+	if view.ApprovedAt != nil {
+		result.ApprovedAt = timestamppb.New(*view.ApprovedAt)
+	}
+	if view.CompletedAt != nil {
+		result.CompletedAt = timestamppb.New(*view.CompletedAt)
+	}
+	for _, item := range view.Tickets {
+		result.Tickets = append(result.Tickets, &osmi.TicketRefundItem{TicketId: item.TicketID, AmountMinor: item.AmountMinor})
+	}
+	return result
+}

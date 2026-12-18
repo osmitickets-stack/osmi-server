@@ -22,8 +22,169 @@ var ErrTicketRefundUnavailable = errors.New("ticket refund request is unavailabl
 // TicketRefundRequestService accepts a ticket-level request. It never invokes
 // Stripe or blocks a credential; those are separate authorized transitions.
 type TicketRefundRequestService struct {
-	tickets repository.TicketRepository
-	access  *BuyerAuthorizationService
+	tickets    repository.TicketRepository
+	access     *BuyerAuthorizationService
+	provider   TicketRefundProvider
+	reconciler TicketRefundReconciler
+}
+
+// TicketRefundProvider is injected so isolated tests cannot call Stripe.
+// A production adapter must use the persisted key and return the provider's
+// actual refund identity and status, never a locally invented success.
+type TicketRefundProvider interface {
+	CreateRefund(ctx context.Context, paymentIntent string, amountMinor int64, idempotencyKey, requestFolio string) (repository.StripeRefund, error)
+}
+
+type TicketRefundReconciler interface {
+	ReconcileStripeRefund(ctx context.Context, refund repository.StripeRefund) error
+}
+
+func (s *TicketRefundRequestService) SetExecutionProvider(provider TicketRefundProvider, reconciler TicketRefundReconciler) {
+	s.provider, s.reconciler = provider, reconciler
+}
+
+// ExecuteProviderRefund persists the hold and provider key before the external
+// call. Unknown outcomes keep the hold; retrying uses the same key only while
+// it remains within the provider's idempotency retention window. Older cases
+// require manual reconciliation of the actual provider state.
+func (s *TicketRefundRequestService) ExecuteProviderRefund(ctx context.Context, folio string) error {
+	if s == nil || s.provider == nil || s.reconciler == nil {
+		return ErrTicketRefundUnavailable
+	}
+	key, paymentIntent, amount, err := s.BeginProcessing(ctx, folio)
+	if err != nil {
+		return err
+	}
+	requestUUID, _ := uuid.Parse(folio)
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	var started time.Time
+	if err := tx.QueryRow(ctx, `SELECT processing_at FROM billing.refund_requests WHERE public_uuid=$1 AND status='processing'`, requestUUID).Scan(&started); err != nil {
+		tx.Rollback(ctx)
+		return ErrTicketRefundUnavailable
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if time.Since(started) >= 23*time.Hour {
+		return repository.ErrRefundReviewRequired
+	}
+	result, err := s.provider.CreateRefund(ctx, paymentIntent, amount, key, folio)
+	if err != nil {
+		// A timeout may occur after Stripe accepted the refund. Never release the
+		// selected QR or issue a new idempotency key from this error alone.
+		return repository.ErrRefundReviewRequired
+	}
+	if result.PaymentIntentID != paymentIntent || result.RequestPublicID != folio ||
+		result.AmountMinor != amount || !strings.EqualFold(result.Currency, "MXN") || !strings.HasPrefix(result.ID, "re_") {
+		return repository.ErrRefundReviewRequired
+	}
+	return s.reconciler.ReconcileStripeRefund(ctx, result)
+}
+
+// TicketRefundView contains public identifiers and amounts already fixed in
+// PostgreSQL. It never exposes payment or internal ticket identifiers.
+type TicketRefundView struct {
+	Folio, OrderID, Reason, Status, Currency, RejectionReason string
+	RequestedMinor, ApprovedMinor                             int64
+	Tickets                                                   []TicketRefundViewItem
+	RequestedAt                                               time.Time
+	ApprovedAt, CompletedAt                                   *time.Time
+}
+
+type TicketRefundViewItem struct {
+	TicketID    string
+	AmountMinor int64
+}
+
+// Get lets a buyer inspect a refund only after proving access to its order.
+// The same generic error is used for an unknown folio and denied access.
+func (s *TicketRefundRequestService) Get(ctx context.Context, folio, guestProof string) (*TicketRefundView, error) {
+	if s == nil || s.tickets == nil || s.access == nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	requestUUID, err := uuid.Parse(folio)
+	if err != nil || requestUUID.String() != folio {
+		return nil, ErrTicketRefundUnavailable
+	}
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var orderPublicID string
+	if err := tx.QueryRow(ctx, `SELECT o.public_uuid::text FROM billing.refund_requests r
+		JOIN billing.orders o ON o.id=r.order_id WHERE r.public_uuid=$1`, requestUUID).Scan(&orderPublicID); err != nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	if err := s.access.RequireOrderAccess(ctx, orderPublicID, guestProof); err != nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	view, err := loadTicketRefundView(ctx, tx, requestUUID)
+	if err != nil {
+		return nil, err
+	}
+	return view, tx.Commit(ctx)
+}
+
+// GetForAdmin is reserved for active superusers managing the refund queue.
+func (s *TicketRefundRequestService) GetForAdmin(ctx context.Context, folio string) (*TicketRefundView, error) {
+	requestUUID, err := uuid.Parse(folio)
+	if s == nil || s.tickets == nil || err != nil || requestUUID.String() != folio {
+		return nil, ErrTicketRefundUnavailable
+	}
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.adminID(ctx, tx); err != nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	view, err := loadTicketRefundView(ctx, tx, requestUUID)
+	if err != nil {
+		return nil, err
+	}
+	return view, tx.Commit(ctx)
+}
+
+func loadTicketRefundView(ctx context.Context, tx pgx.Tx, requestUUID uuid.UUID) (*TicketRefundView, error) {
+	var view TicketRefundView
+	var approved *int64
+	if err := tx.QueryRow(ctx, `SELECT r.public_uuid::text,o.public_uuid::text,r.reason_code,r.status,
+		r.requested_minor,r.approved_minor,o.currency::text,coalesce(r.rejection_reason,''),
+		r.requested_at,r.approved_at,r.completed_at FROM billing.refund_requests r
+		JOIN billing.orders o ON o.id=r.order_id WHERE r.public_uuid=$1`, requestUUID).Scan(
+		&view.Folio, &view.OrderID, &view.Reason, &view.Status, &view.RequestedMinor, &approved,
+		&view.Currency, &view.RejectionReason, &view.RequestedAt, &view.ApprovedAt, &view.CompletedAt); err != nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	if approved != nil {
+		view.ApprovedMinor = *approved
+	}
+	rows, err := tx.Query(ctx, `SELECT t.public_uuid::text,rt.amount_minor
+		FROM billing.refund_requests r JOIN billing.refund_request_tickets rt ON rt.request_id=r.id
+		JOIN ticketing.tickets t ON t.id=rt.ticket_id WHERE r.public_uuid=$1 ORDER BY t.public_uuid`, requestUUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item TicketRefundViewItem
+		if err := rows.Scan(&item.TicketID, &item.AmountMinor); err != nil {
+			return nil, err
+		}
+		view.Tickets = append(view.Tickets, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(view.Tickets) == 0 {
+		return nil, ErrTicketRefundUnavailable
+	}
+	return &view, nil
 }
 
 func NewTicketRefundRequestService(tickets repository.TicketRepository, access *BuyerAuthorizationService) *TicketRefundRequestService {
@@ -139,16 +300,25 @@ func (s *TicketRefundRequestService) Submit(ctx context.Context, orderPublicID, 
 	for _, id := range ids {
 		var ticketID, amount int64
 		var ticketOwner *int64
-		var ticketStatus, policy string
+		var ticketStatus, policy, eventStatus string
 		var transferred bool
+		var currentEnd time.Time
+		var saleEnd *time.Time
 		err := tx.QueryRow(ctx, `SELECT t.id,t.customer_id,t.status::text,t.transferred_at IS NOT NULL,
-			s.paid_minor,s.policy_version FROM ticketing.tickets t
+			s.paid_minor,s.policy_version,e.status::text,e.ends_at,s.event_ends_at_at_sale FROM ticketing.tickets t
 			JOIN billing.ticket_price_snapshots s ON s.ticket_id=t.id AND s.order_id=t.order_id
-			WHERE t.public_uuid=$1 AND t.order_id=$2 FOR UPDATE OF t`, id, orderID).
-			Scan(&ticketID, &ticketOwner, &ticketStatus, &transferred, &amount, &policy)
+			JOIN ticketing.events e ON e.id=t.event_id
+			WHERE t.public_uuid=$1 AND t.order_id=$2 FOR UPDATE OF t FOR SHARE OF e`, id, orderID).
+			Scan(&ticketID, &ticketOwner, &ticketStatus, &transferred, &amount, &policy,
+				&eventStatus, &currentEnd, &saleEnd)
 		if err != nil || ticketStatus != "sold" || transferred || amount <= 0 || policy != "checkout-zero-fees-v1" ||
 			(ticketOwner == nil) != (accountCustomerID == nil) ||
 			(ticketOwner != nil && accountCustomerID != nil && *ticketOwner != *accountCustomerID) {
+			return "", 0, ErrTicketRefundUnavailable
+		}
+		if reason == "voluntary" && (saleEnd == nil || !time.Now().Before(*saleEnd) ||
+			!time.Now().Before(currentEnd) ||
+			(eventStatus != "published" && eventStatus != "sold_out" && eventStatus != "live")) {
 			return "", 0, ErrTicketRefundUnavailable
 		}
 		selectedTickets = append(selectedTickets, selected{ticketID, amount})
@@ -239,6 +409,51 @@ func (s *TicketRefundRequestService) Approve(ctx context.Context, requestPublicI
 	return tx.Commit(ctx)
 }
 
+// Reject closes an unprocessed request, releases only its claim and leaves
+// the ticket credential untouched. A processing or settled request cannot be
+// rejected through this transition.
+func (s *TicketRefundRequestService) Reject(ctx context.Context, requestPublicID, explanation string) error {
+	explanation = strings.TrimSpace(explanation)
+	if len(explanation) < 5 || len(explanation) > 500 {
+		return ErrTicketRefundUnavailable
+	}
+	requestUUID, err := uuid.Parse(requestPublicID)
+	if err != nil || requestUUID.String() != requestPublicID {
+		return ErrTicketRefundUnavailable
+	}
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	actorID, err := s.adminID(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var requestID int64
+	var oldStatus string
+	if err := tx.QueryRow(ctx, `SELECT id,status FROM billing.refund_requests WHERE public_uuid=$1 FOR UPDATE`, requestUUID).
+		Scan(&requestID, &oldStatus); err != nil || (oldStatus != "requested" && oldStatus != "approved") {
+		return ErrTicketRefundUnavailable
+	}
+	var holds int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM billing.refund_ticket_holds WHERE request_id=$1`, requestID).Scan(&holds); err != nil || holds != 0 {
+		return ErrTicketRefundUnavailable
+	}
+	if _, err := tx.Exec(ctx, `UPDATE billing.refund_requests SET status='rejected',rejected_by=$2,
+		rejection_reason=$3,completed_at=now(),updated_at=now() WHERE id=$1`, requestID, actorID, explanation); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM billing.refund_ticket_claims WHERE request_id=$1`, requestID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO billing.refund_request_audit(request_id,from_status,to_status,actor_user_id,note)
+		VALUES ($1,$2,'rejected',$3,'Administrative rejection')`, requestID, oldStatus, actorID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // BeginProcessing persists a stable provider idempotency key and holds all
 // selected tickets before any external refund call can be attempted.
 func (s *TicketRefundRequestService) BeginProcessing(ctx context.Context, requestPublicID string) (string, string, int64, error) {
@@ -256,8 +471,9 @@ func (s *TicketRefundRequestService) BeginProcessing(ctx context.Context, reques
 		return "", "", 0, err
 	}
 	var requestID, orderID, paymentID, amount int64
-	if err := tx.QueryRow(ctx, `SELECT id,order_id,payment_id FROM billing.refund_requests WHERE public_uuid=$1`, requestUUID).
-		Scan(&requestID, &orderID, &paymentID); err != nil {
+	var reasonCode string
+	if err := tx.QueryRow(ctx, `SELECT id,order_id,payment_id,reason_code FROM billing.refund_requests WHERE public_uuid=$1`, requestUUID).
+		Scan(&requestID, &orderID, &paymentID, &reasonCode); err != nil {
 		return "", "", 0, ErrTicketRefundUnavailable
 	}
 	var paymentIntent, paymentStatus string
@@ -301,9 +517,12 @@ func (s *TicketRefundRequestService) BeginProcessing(ctx context.Context, reques
 	if err := tx.QueryRow(ctx, `SELECT coalesce(round(sum(refund_amount)*100)::bigint,0) FROM billing.refunds WHERE payment_id=$1 AND status='succeeded'`, paymentID).Scan(&alreadyRefunded); err != nil || amount > paidMinor-alreadyRefunded {
 		return "", "", 0, ErrTicketRefundUnavailable
 	}
-	rows, err := tx.Query(ctx, `SELECT t.id,t.status::text,t.transferred_at IS NOT NULL
+	rows, err := tx.Query(ctx, `SELECT t.id,t.status::text,t.transferred_at IS NOT NULL,
+		e.status::text,e.ends_at,s.event_ends_at_at_sale
 		FROM billing.refund_request_tickets rt JOIN ticketing.tickets t ON t.id=rt.ticket_id
-		WHERE rt.request_id=$1 AND t.order_id=$2 ORDER BY t.id FOR UPDATE OF t`, requestID, orderID)
+		JOIN ticketing.events e ON e.id=t.event_id
+		LEFT JOIN billing.ticket_price_snapshots s ON s.ticket_id=t.id AND s.order_id=t.order_id
+		WHERE rt.request_id=$1 AND t.order_id=$2 ORDER BY t.id FOR UPDATE OF t FOR SHARE OF e`, requestID, orderID)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -313,11 +532,19 @@ func (s *TicketRefundRequestService) BeginProcessing(ctx context.Context, reques
 		var ticketID int64
 		var ticketStatus string
 		var transferred bool
-		if err = rows.Scan(&ticketID, &ticketStatus, &transferred); err != nil {
+		var eventStatus string
+		var currentEnd time.Time
+		var saleEnd *time.Time
+		if err = rows.Scan(&ticketID, &ticketStatus, &transferred, &eventStatus, &currentEnd, &saleEnd); err != nil {
 			break
 		}
 		ticketIDs = append(ticketIDs, ticketID)
 		if ticketStatus != "sold" || transferred {
+			invalid = true
+		}
+		if reasonCode == "voluntary" && (saleEnd == nil || !time.Now().Before(*saleEnd) ||
+			!time.Now().Before(currentEnd) ||
+			(eventStatus != "published" && eventStatus != "sold_out" && eventStatus != "live")) {
 			invalid = true
 		}
 	}

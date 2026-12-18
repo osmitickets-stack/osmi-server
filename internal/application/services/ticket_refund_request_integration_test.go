@@ -15,6 +15,27 @@ import (
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 )
 
+type isolatedRefundProvider struct {
+	result repository.StripeRefund
+	err    error
+	calls  int
+	key    string
+}
+
+func (p *isolatedRefundProvider) CreateRefund(_ context.Context, paymentIntent string, amount int64, key, folio string) (repository.StripeRefund, error) {
+	p.calls++
+	if p.key != "" && p.key != key {
+		return repository.StripeRefund{}, fmt.Errorf("idempotency key changed")
+	}
+	p.key = key
+	if p.err != nil {
+		return repository.StripeRefund{}, p.err
+	}
+	result := p.result
+	result.PaymentIntentID, result.AmountMinor, result.RequestPublicID = paymentIntent, amount, folio
+	return result, nil
+}
+
 func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *testing.T) {
 	pool := requireIntegrationDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -40,11 +61,15 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 		t.Fatal(err)
 	}
 	var requestID int64
+	var rejectedRequestID int64
 	var syntheticAdminID int64
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		if requestID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE request_id=$1`, requestID); err != nil {
+				t.Error(err)
+			}
 			for _, q := range []string{
 				`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
 				`DELETE FROM billing.refund_ticket_holds WHERE request_id=$1`,
@@ -53,6 +78,17 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 				`DELETE FROM billing.refund_requests WHERE id=$1`,
 			} {
 				if _, err := pool.Exec(cleanup, q, requestID); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		if rejectedRequestID != 0 {
+			for _, q := range []string{
+				`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
+				`DELETE FROM billing.refund_request_tickets WHERE request_id=$1`,
+				`DELETE FROM billing.refund_requests WHERE id=$1`,
+			} {
+				if _, err := pool.Exec(cleanup, q, rejectedRequestID); err != nil {
 					t.Error(err)
 				}
 			}
@@ -111,6 +147,87 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID, issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("duplicate ticket selection accepted: %v", err)
+	}
+	var eventID int64
+	var originalStart, originalEnd time.Time
+	if err := pool.QueryRow(ctx, `SELECT e.id,e.starts_at,e.ends_at FROM ticketing.events e
+		JOIN ticketing.ticket_types tt ON tt.event_id=e.id WHERE tt.id=$1`, typeID).Scan(&eventID, &originalStart, &originalEnd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET starts_at=now()-interval '3 hours',ends_at=now()-interval '1 hour' WHERE id=$1`, eventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("ended event accepted ordinary voluntary refund: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET starts_at=$2,ends_at=$3,status='completed' WHERE id=$1`, eventID, originalStart, originalEnd); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("completed event accepted ordinary voluntary refund: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET status='published' WHERE id=$1`, eventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.ticket_price_snapshots SET event_ends_at_at_sale=now()-interval '1 hour' WHERE ticket_id=$1`, issued[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("historical event end bypassed by current schedule: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.ticket_price_snapshots SET event_ends_at_at_sale=$2 WHERE ticket_id=$1`, issued[0].ID, originalEnd); err != nil {
+		t.Fatal(err)
+	}
+	var adminPublicID string
+	if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active,is_superuser)
+		VALUES ($1,'synthetic-test-only',true,true) RETURNING id,public_uuid::text`,
+		fmt.Sprintf("a5-refund-admin-%d@example.invalid", time.Now().UnixNano())).Scan(&syntheticAdminID, &adminPublicID); err != nil {
+		t.Fatal(err)
+	}
+	adminCtx := osmicontext.WithUserID(ctx, adminPublicID)
+	rejectedFolio, _, err := request.Submit(ctx, order.PublicID, proof, []string{issued[0].PublicID}, "voluntary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT id FROM billing.refund_requests WHERE public_uuid=$1`, rejectedFolio).Scan(&rejectedRequestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.Get(ctx, rejectedFolio, ""); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("public folio alone exposed refund details: %v", err)
+	}
+	if _, err := request.Get(ctx, uuid.NewString(), proof); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("unknown folio exposed refund details: %v", err)
+	}
+	initialView, err := request.Get(ctx, rejectedFolio, proof)
+	if err != nil || initialView.Folio != rejectedFolio || initialView.OrderID != order.PublicID ||
+		initialView.Status != "requested" || initialView.RequestedMinor != 1000 || len(initialView.Tickets) != 1 ||
+		initialView.Tickets[0].TicketID != issued[0].PublicID || initialView.Tickets[0].AmountMinor != 1000 {
+		t.Fatalf("private refund receipt is incomplete: %+v err=%v", initialView, err)
+	}
+	if _, err := request.GetForAdmin(ctx, rejectedFolio); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("guest read admin refund view: %v", err)
+	}
+	if _, err := request.GetForAdmin(adminCtx, rejectedFolio); err != nil {
+		t.Fatalf("active admin cannot read refund: %v", err)
+	}
+	if err := request.Reject(ctx, rejectedFolio, "Synthetic denial"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("guest rejected their own request: %v", err)
+	}
+	if err := request.Reject(adminCtx, rejectedFolio, "Synthetic denial"); err != nil {
+		t.Fatal(err)
+	}
+	rejectedView, err := request.Get(ctx, rejectedFolio, proof)
+	if err != nil || rejectedView.Status != "rejected" || rejectedView.RejectionReason != "Synthetic denial" || rejectedView.CompletedAt == nil {
+		t.Fatalf("rejection receipt is incomplete: %+v err=%v", rejectedView, err)
+	}
+	var rejectedState string
+	var rejectedClaims int
+	if err := pool.QueryRow(ctx, `SELECT status,(SELECT count(*) FROM billing.refund_ticket_claims WHERE request_id=$1)
+		FROM billing.refund_requests WHERE id=$1`, rejectedRequestID).Scan(&rejectedState, &rejectedClaims); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held || rejectedState != "rejected" || rejectedClaims != 0 {
+		t.Fatalf("rejection did not release only claim: status=%s claims=%d held=%t err=%v", rejectedState, rejectedClaims, held, err)
 	}
 	type outcome struct {
 		folio  string
@@ -171,13 +288,6 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if err := request.Approve(ctx, folio, "osmi"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("guest approved their own refund: %v", err)
 	}
-	var adminPublicID string
-	if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active,is_superuser)
-		VALUES ($1,'synthetic-test-only',true,true) RETURNING id,public_uuid::text`,
-		fmt.Sprintf("a5-refund-admin-%d@example.invalid", time.Now().UnixNano())).Scan(&syntheticAdminID, &adminPublicID); err != nil {
-		t.Fatal(err)
-	}
-	adminCtx := osmicontext.WithUserID(ctx, adminPublicID)
 	if err := request.Approve(adminCtx, folio, "osmi"); err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +297,18 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held || approvedState != "approved" {
 		t.Fatalf("approval blocked QR before processing: status=%s held=%t err=%v", approvedState, held, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET status='completed' WHERE id=$1`, eventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := request.BeginProcessing(adminCtx, folio); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("event completed after approval still started voluntary refund: %v", err)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held {
+		t.Fatalf("blocked processing created a hold: hold=%t err=%v", held, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.events SET status='published' WHERE id=$1`, eventID); err != nil {
+		t.Fatal(err)
 	}
 	key, intent, processingAmount, err := request.BeginProcessing(adminCtx, folio)
 	if err != nil {
@@ -208,6 +330,46 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if err := checkTx.Rollback(ctx); err != nil {
 		t.Fatal(err)
+	}
+	provider := &isolatedRefundProvider{err: fmt.Errorf("synthetic connection loss")}
+	request.SetExecutionProvider(provider, postgres.NewPaymentRepository(pool))
+	if err := request.ExecuteProviderRefund(adminCtx, folio); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("uncertain provider outcome was treated as settled: %v", err)
+	}
+	var refundRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM billing.refunds WHERE request_id=$1`, requestID).Scan(&refundRows); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held || refundRows != 0 {
+		t.Fatalf("uncertain result released QR or invented ledger row: hold=%t refunds=%d err=%v", held, refundRows, err)
+	}
+	provider.err = nil
+	provider.result = repository.StripeRefund{ID: "re_a5_synthetic_" + folio, Currency: "MXN", Status: "pending"}
+	if err := request.ExecuteProviderRefund(adminCtx, folio); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls != 2 || provider.key != key {
+		t.Fatalf("provider retry changed key or call count: %+v", provider)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held {
+		t.Fatalf("pending refund released QR: hold=%t err=%v", held, err)
+	}
+	provider.result.Status = "succeeded"
+	if err := request.ExecuteProviderRefund(adminCtx, folio); err != nil {
+		t.Fatal(err)
+	}
+	var finalTicket, finalRequest, finalPayment, finalOrder string
+	if err := pool.QueryRow(ctx, `SELECT t.status::text,r.status,p.status,o.status::text FROM ticketing.tickets t
+		JOIN billing.refund_requests r ON r.order_id=t.order_id
+		JOIN billing.payments p ON p.id=r.payment_id JOIN billing.orders o ON o.id=r.order_id
+		WHERE r.id=$1 AND t.id=$2`, requestID, issued[0].ID).Scan(&finalTicket, &finalRequest, &finalPayment, &finalOrder); err != nil {
+		t.Fatal(err)
+	}
+	if finalTicket != "refunded" || finalRequest != "succeeded" || finalPayment != "refunded" || finalOrder != "refunded" {
+		t.Fatalf("provider success did not reconcile ticket and finance: %s/%s/%s/%s", finalTicket, finalRequest, finalPayment, finalOrder)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held {
+		t.Fatalf("settled refund left temporary hold: hold=%t err=%v", held, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE auth.users SET is_active=false WHERE id=$1`, syntheticAdminID); err != nil {
 		t.Fatal(err)

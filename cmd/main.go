@@ -191,6 +191,13 @@ func main() {
 		paymentHandler,
 		webhookHandler,
 	)
+	// A5.1.22 remains disabled by default. Production enablement requires a
+	// separate reviewed release after provider execution and reconciliation pass.
+	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
+		handler.SetTicketRefundHandler(handlersgrpc.NewTicketRefundHandler(
+			services.NewTicketRefundRequestService(ticketRepo, buyerAuthorization),
+		))
+	}
 
 	log.Println("✅ Handler unificado creado")
 

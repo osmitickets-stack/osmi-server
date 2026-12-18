@@ -21,7 +21,11 @@ type Handler struct {
 	orderHandler      *OrderHandler
 	paymentHandler    *PaymentHandler
 	webhookHandler    *WebhookHandler
+	refundHandler     *TicketRefundHandler
 }
+
+// Refund endpoints remain unavailable until explicitly wired by the server.
+func (h *Handler) SetTicketRefundHandler(refund *TicketRefundHandler) { h.refundHandler = refund }
 
 func (h *Handler) ListMyOrganizers(ctx context.Context, req *osmi.Empty) (*osmi.MyOrganizerListResponse, error) {
 	return h.eventHandler.ListMyOrganizers(ctx, req)

@@ -46,3 +46,13 @@ PostgreSQL 18/PostGIS `osmidb_test` con marcador, Stripe simulado, HTTP→Gatewa
 ## Puertas de producción
 
 No iniciar liberación hasta que .22 y .23 tengan PASS local y .25 revise compatibilidad de cinco repositorios, CI, migraciones 19+, backups, contrato Stripe real solo en lectura, alertas de excepciones, feature flag, imagen inmutable, orden de despliegue y reversión que no rehabilite QR reembolsados. Autorización independiente para cualquier cambio productivo.
+
+## Implementación focalizada hasta 2026-12-17
+
+La migración 21 captura `event_ends_at_at_sale` y `event_timezone_at_sale` en nuevas instantáneas. Una devolución voluntaria ordinaria requiere evento publicado/en vivo/agotado, horario vigente **actual y al comprar**, boleto vendido y no transferido; Server vuelve a comprobar al comenzar procesamiento. Una edición posterior de la fecha no habilita un reembolso voluntario cuyo fin original ya pasó. `timestamptz` representa el instante; la zona horaria guardada sirve para explicar la fecha local. Eventos históricos sin fecha de venta verificada no son elegibles para automatización. Reclamaciones por cancelación, incumplimiento o error siguen requiriendo un canal de revisión, sin inferir su resultado legal.
+
+La migración 22 guarda la propuesta comercial **desactivada** y su puerta fiscal/contractual; ver `a5-pricing-design.md`. Los importes de checkout actuales siguen sin nuevas comisiones. El código WIP usa centavos enteros del precio bloqueado para sumar la orden y mantiene el DTO legado hasta una integración total de la cotización.
+
+La prueba aislada del ejecutor simulado confirma timeout sin asiento inventado ni desbloqueo, reintento con la misma clave, estado `pending` con hold y éxito confirmado con liquidación e invalidación selectiva. Stripe elimina claves idempotentes de API v1 tras al menos 24 horas; por eso el ejecutor corta el reintento automático a las 23 horas y exige conciliación manual del estado real después. Esta regla debe complementarse con alerta, responsable y resolución auditada antes de activar el flujo. [Referencia Stripe](https://docs.stripe.com/api/idempotent_requests).
+
+Los RPC y el allowlist HTTP WIP exponen solicitud/consulta/aprobación/rechazo en el contrato; el Server los mantiene no disponibles sin `OSMI_TICKET_REFUNDS_ENABLED=true`. Falta la gestión de proceso/excepción, adaptador de proveedor para producción, notificación, Front y pruebas HTTP→Gateway→mTLS→Server→DB/navegador. Las migraciones 21/22 se aplicaron solo a `osmidb_test`; no hay autorización de activación o despliegue.
