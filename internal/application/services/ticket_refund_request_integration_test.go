@@ -63,9 +63,15 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	var requestID int64
 	var rejectedRequestID int64
 	var syntheticAdminID int64
+	var externalRefundID int64
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		if externalRefundID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE id=$1`, externalRefundID); err != nil {
+				t.Error(err)
+			}
+		}
 		if requestID != 0 {
 			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE request_id=$1`, requestID); err != nil {
 				t.Error(err)
@@ -225,6 +231,38 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if _, err := request.GetForAdmin(adminCtx, rejectedFolio); err != nil {
 		t.Fatalf("active admin cannot read refund: %v", err)
 	}
+	if _, err := request.ListAdminQueue(ctx, 1, 20); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("guest listed the refund administration queue: %v", err)
+	}
+	queue, err := request.ListAdminQueue(adminCtx, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range queue.Requests {
+		if item.Folio == rejectedFolio {
+			found = item.OrderID == order.PublicID && item.Status == "requested" && item.RequestedMinor == 1000 && item.TicketCount == 1
+		}
+	}
+	if !found {
+		t.Fatal("active administrator queue omitted or misstated the requested ticket refund")
+	}
+	externalID := fmt.Sprintf("re_a5_external_%d", order.ID)
+	if err := pool.QueryRow(ctx, `INSERT INTO billing.refunds
+		(payment_id,order_id,refund_amount,currency,status,provider_refund_id,reconciliation_status)
+		SELECT id,order_id,0.01,'MXN','pending',$2,'review_required' FROM billing.payments WHERE order_id=$1
+		RETURNING id`, order.ID, externalID).Scan(&externalRefundID); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = request.ListAdminQueue(adminCtx, 1, 20)
+	if err != nil || len(queue.Exceptions) != 1 || queue.Exceptions[0].ProviderRefundID != externalID ||
+		queue.Exceptions[0].OrderID != order.PublicID || queue.Exceptions[0].AmountMinor != 1 {
+		t.Fatalf("external financial exception was not visible and exact: %+v err=%v", queue, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM billing.refunds WHERE id=$1`, externalRefundID); err != nil {
+		t.Fatal(err)
+	}
+	externalRefundID = 0
 	if err := request.Reject(ctx, rejectedFolio, "Synthetic denial"); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("guest rejected their own request: %v", err)
 	}

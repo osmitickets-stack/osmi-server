@@ -40,3 +40,9 @@ Current count (2026-12-17): **22 PASS local, 3 Partial (.22, .23, .25), 0 Implem
 4. Release preparation: .25, compatibility/CI/immutable digests, dependency split, backup and reversal plan. Production-only gates remain clearly separate and require independent authorization.
 
 If a local control reaches all of its stated acceptance criteria, mark `PASS local` regardless of the production gate. If a production-only observation remains, keep it in the last column, not as an artificial local blocker.
+
+### Evidence update, 2026-12-18
+
+The administrative refund queue now has a role-gated protobuf/HTTP contract, bounded pagination and a Front view inside the existing admin panel. `TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration` passed with an unassigned synthetic financial exception. The 55.99-second live-stack case passed for anonymous/staff denial and active-admin access; Edge browser and TypeScript passed. Isolated PostgreSQL guard after cleanup: migration 22, clean, zero synthetic refund requests, refunds and checkout orders. This advances A5.1.22 but leaves it **Partial**: no verified manual exception resolution, automatic alert/responsible, buyer notification, or guest follow-up after proof expiry. A5.1.23 and .25 remain Partial. The current count stays **22 PASS local / 3 Partial**. The new queue route is covered by the A5.1.01/.24 permission inventory and their PASS local regressions.
+
+A5.1.25 must also gate the first real charge on fraud prevention, dispute tracking, evidence of acceptance, financial reconciliation and organizer-fund protection. Document these launch dependencies as **A5-RF** without renumbering A5.1 or adding chargeback/settlement modules to this unit. The proposed commission model remains disabled pending fiscal, commercial, contract and quotation validation.

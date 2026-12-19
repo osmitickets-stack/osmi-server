@@ -120,6 +120,43 @@ func (h *Handler) ProcessTicketRefund(ctx context.Context, req *osmi.ProcessTick
 	return ticketRefundResponse(view), nil
 }
 
+func (h *Handler) ListTicketRefundQueue(ctx context.Context, req *osmi.ListTicketRefundQueueRequest) (*osmi.ListTicketRefundQueueResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	page, size := int(req.GetPage()), int(req.GetPageSize())
+	if page == 0 {
+		page = 1
+	}
+	if size == 0 {
+		size = 20
+	}
+	queue, err := h.refundHandler.service.ListAdminQueue(ctx, page, size)
+	if err != nil {
+		return nil, status.Error(codes.PermissionDenied, "refund queue is unavailable")
+	}
+	result := &osmi.ListTicketRefundQueueResponse{
+		NextRequestPage: int32(queue.NextRequestPage), NextExceptionPage: int32(queue.NextExceptionPage),
+	}
+	for _, item := range queue.Requests {
+		entry := &osmi.RefundQueueRequest{Folio: item.Folio, OrderId: item.OrderID, Status: item.Status,
+			RequestedMinor: item.RequestedMinor, Currency: item.Currency, TicketCount: item.TicketCount,
+			RequestedAt: timestamppb.New(item.RequestedAt)}
+		if item.ProcessingAt != nil {
+			entry.ProcessingAt = timestamppb.New(*item.ProcessingAt)
+		}
+		result.Requests = append(result.Requests, entry)
+	}
+	for _, item := range queue.Exceptions {
+		result.Exceptions = append(result.Exceptions, &osmi.RefundQueueException{
+			ProviderRefundId: item.ProviderRefundID, OrderId: item.OrderID,
+			ProviderStatus: item.ProviderStatus, AmountMinor: item.AmountMinor,
+			Currency: item.Currency, CreatedAt: timestamppb.New(item.CreatedAt),
+		})
+	}
+	return result, nil
+}
+
 func ticketRefundResponse(view *services.TicketRefundView) *osmi.TicketRefundResponse {
 	result := &osmi.TicketRefundResponse{
 		Folio: view.Folio, OrderId: view.OrderID, ReasonCode: view.Reason,

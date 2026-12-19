@@ -106,6 +106,103 @@ type RefundEligibleTicket struct {
 	VoluntaryAvailable                                  bool
 }
 
+// RefundAdminQueue keeps ticket requests and unassigned provider refunds
+// visible to active administrators. It contains no buyer contact or QR data.
+type RefundAdminQueue struct {
+	Requests                           []RefundAdminRequest
+	Exceptions                         []RefundAdminException
+	NextRequestPage, NextExceptionPage int
+}
+
+type RefundAdminRequest struct {
+	Folio, OrderID, Status, Currency string
+	RequestedMinor                   int64
+	TicketCount                      int32
+	RequestedAt                      time.Time
+	ProcessingAt                     *time.Time
+}
+
+type RefundAdminException struct {
+	ProviderRefundID, OrderID, ProviderStatus, Currency string
+	AmountMinor                                         int64
+	CreatedAt                                           time.Time
+}
+
+// ListAdminQueue gives operators a bounded view of cases that still require
+// action. Financial exceptions with no verified ticket request are separate;
+// the query never guesses their ticket from the refunded amount.
+func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, pageSize int) (*RefundAdminQueue, error) {
+	if s == nil || s.tickets == nil || page < 1 || page > 10000 || pageSize < 1 || pageSize > 100 {
+		return nil, ErrTicketRefundUnavailable
+	}
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := s.adminID(ctx, tx); err != nil {
+		return nil, ErrTicketRefundUnavailable
+	}
+	result := &RefundAdminQueue{}
+	rows, err := tx.Query(ctx, `SELECT r.public_uuid::text,o.public_uuid::text,r.status,r.requested_minor,
+		o.currency::text,r.requested_at,r.processing_at,
+		(SELECT count(*) FROM billing.refund_request_tickets rt WHERE rt.request_id=r.id)
+		FROM billing.refund_requests r JOIN billing.orders o ON o.id=r.order_id
+		WHERE r.status IN ('requested','approved','processing','review_required')
+		ORDER BY r.requested_at,r.id LIMIT $1 OFFSET $2`, pageSize+1, (page-1)*pageSize)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var item RefundAdminRequest
+		var count int64
+		if err := rows.Scan(&item.Folio, &item.OrderID, &item.Status, &item.RequestedMinor,
+			&item.Currency, &item.RequestedAt, &item.ProcessingAt, &count); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item.TicketCount = int32(count)
+		result.Requests = append(result.Requests, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(result.Requests) > pageSize {
+		result.Requests = result.Requests[:pageSize]
+		result.NextRequestPage = page + 1
+	}
+	rows, err = tx.Query(ctx, `SELECT r.provider_refund_id,o.public_uuid::text,r.status,
+		round(r.refund_amount*100)::bigint,r.currency::text,r.created_at
+		FROM billing.refunds r JOIN billing.orders o ON o.id=r.order_id
+		WHERE r.reconciliation_status='review_required' AND r.request_id IS NULL
+		AND r.provider_refund_id IS NOT NULL
+		ORDER BY r.created_at,r.id LIMIT $1 OFFSET $2`, pageSize+1, (page-1)*pageSize)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var item RefundAdminException
+		if err := rows.Scan(&item.ProviderRefundID, &item.OrderID, &item.ProviderStatus,
+			&item.AmountMinor, &item.Currency, &item.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		result.Exceptions = append(result.Exceptions, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(result.Exceptions) > pageSize {
+		result.Exceptions = result.Exceptions[:pageSize]
+		result.NextExceptionPage = page + 1
+	}
+	return result, tx.Commit(ctx)
+}
+
 // ListEligible returns at most 100 private, already-paid ticket snapshots per
 // page. An order UUID alone never authorizes a guest request; an account list
 // is derived only from the active account identity.
