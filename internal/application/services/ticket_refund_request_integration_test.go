@@ -438,4 +438,7 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if _, _, _, err := request.BeginProcessing(adminCtx, folio); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("inactive administrator retried refund processing: %v", err)
 	}
+	if _, err := request.ListAdminQueue(adminCtx, 1, 20); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("inactive administrator retained refund queue access: %v", err)
+	}
 }
