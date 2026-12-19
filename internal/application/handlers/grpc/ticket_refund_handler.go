@@ -183,5 +183,8 @@ func ticketRefundResponse(view *services.TicketRefundView) *osmi.TicketRefundRes
 	for _, item := range view.Tickets {
 		result.Tickets = append(result.Tickets, &osmi.TicketRefundItem{TicketId: item.TicketID, AmountMinor: item.AmountMinor})
 	}
+	for _, event := range view.History {
+		result.History = append(result.History, &osmi.TicketRefundStatusEvent{Status: event.Status, ChangedAt: timestamppb.New(event.ChangedAt)})
+	}
 	return result
 }

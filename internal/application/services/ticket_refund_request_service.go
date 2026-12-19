@@ -90,8 +90,14 @@ type TicketRefundView struct {
 	Folio, OrderID, Reason, Status, Currency, RejectionReason string
 	RequestedMinor, ApprovedMinor                             int64
 	Tickets                                                   []TicketRefundViewItem
+	History                                                   []RefundStatusEvent
 	RequestedAt                                               time.Time
 	ApprovedAt, CompletedAt                                   *time.Time
+}
+
+type RefundStatusEvent struct {
+	Status    string
+	ChangedAt time.Time
 }
 
 type TicketRefundViewItem struct {
@@ -358,6 +364,26 @@ func loadTicketRefundView(ctx context.Context, tx pgx.Tx, requestUUID uuid.UUID)
 	}
 	if len(view.Tickets) == 0 {
 		return nil, ErrTicketRefundUnavailable
+	}
+	rows.Close()
+	rows, err = tx.Query(ctx, `SELECT to_status,created_at FROM (
+		SELECT id,to_status,created_at FROM billing.refund_request_audit
+		WHERE request_id=(SELECT id FROM billing.refund_requests WHERE public_uuid=$1)
+		ORDER BY id DESC LIMIT 100
+	) recent ORDER BY id`, requestUUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RefundStatusEvent
+		if err := rows.Scan(&item.Status, &item.ChangedAt); err != nil {
+			return nil, err
+		}
+		view.History = append(view.History, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return &view, nil
 }

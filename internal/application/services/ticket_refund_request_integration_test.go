@@ -238,6 +238,9 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 		initialView.Tickets[0].TicketID != issued[0].PublicID || initialView.Tickets[0].AmountMinor != 1000 {
 		t.Fatalf("private refund receipt is incomplete: %+v err=%v", initialView, err)
 	}
+	if len(initialView.History) != 1 || initialView.History[0].Status != "requested" || initialView.History[0].ChangedAt.IsZero() {
+		t.Fatalf("private refund history did not record request: %+v", initialView.History)
+	}
 	if _, err := request.GetForAdmin(ctx, rejectedFolio); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("guest read admin refund view: %v", err)
 	}
@@ -285,6 +288,9 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	rejectedView, err := request.Get(ctx, rejectedFolio, proof)
 	if err != nil || rejectedView.Status != "rejected" || rejectedView.RejectionReason != "Synthetic denial" || rejectedView.CompletedAt == nil {
 		t.Fatalf("rejection receipt is incomplete: %+v err=%v", rejectedView, err)
+	}
+	if len(rejectedView.History) != 2 || rejectedView.History[0].Status != "requested" || rejectedView.History[1].Status != "rejected" {
+		t.Fatalf("private refund history did not record rejection: %+v", rejectedView.History)
 	}
 	var rejectedState string
 	var rejectedClaims int

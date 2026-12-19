@@ -34,6 +34,8 @@ Current count (2026-12-17): **22 PASS local, 3 Partial (.22, .23, .25), 0 Implem
 
 **A5.1.22 evidence update, 2026-12-18:** a read-only Stripe adapter inspection and ticket-level external success resolution passed against a fake provider and PostgreSQL 18/PostGIS. Two simultaneous administrators produced one allocation; pending/wrong amount/unknown/transferred/repeated cases were refused, and the unselected ticket retained check-in eligibility. Focused `go test -race` completed PASS after the initial Windows compile. Gateway anonymous denial, TypeScript and Edge with a simulated API passed. This does not close .22: notices, guest recovery after proof expiry, linked failed/unknown refund resolution with named owner/alert, and remaining check-in/transfer/provider concurrency are still missing. Count remains **22 PASS local, 3 Partial (.22/.23/.25)**. The flag and proposed commissions remain disabled.
 
+**A5.1.22 private-history increment:** audit status and timestamp are now exposed only through the existing owner/administrator protected receipt. The isolated request/rejection integration test, Server handler build, TypeScript and Edge mock-API browser test passed. Provider notes/actors are omitted. Delivery of actual notices, expired guest proof recovery, verified failed/unknown resolution with owner/alert, and remaining concurrency are still required; **22 PASS local / 3 Partial** is unchanged.
+
 ## Finite technical work units
 
 1. Completed locally: residual A5.1.01 role/verb cases; .03 and .24 retain their PASS local regressions. The event view write, refresh token type and Redis startup defects were linked to .01 and corrected in WIP.
