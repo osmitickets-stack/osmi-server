@@ -157,6 +157,16 @@ func (h *Handler) ListTicketRefundQueue(ctx context.Context, req *osmi.ListTicke
 	return result, nil
 }
 
+func (h *Handler) ResolveExternalTicketRefund(ctx context.Context, req *osmi.ResolveExternalTicketRefundRequest) (*osmi.Empty, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.ResolveExternalRefund(ctx, req.GetProviderRefundId(), req.GetTicketIds(), req.GetExplanation()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund requires verified review")
+	}
+	return &osmi.Empty{}, nil
+}
+
 func ticketRefundResponse(view *services.TicketRefundView) *osmi.TicketRefundResponse {
 	result := &osmi.TicketRefundResponse{
 		Folio: view.Folio, OrderId: view.OrderID, ReasonCode: view.Reason,

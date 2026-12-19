@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,10 +17,22 @@ import (
 )
 
 type isolatedRefundProvider struct {
-	result repository.StripeRefund
-	err    error
-	calls  int
-	key    string
+	result          repository.StripeRefund
+	err             error
+	calls           int
+	key             string
+	inspectionCalls atomic.Int32
+}
+
+func (p *isolatedRefundProvider) RetrieveRefund(_ context.Context, id string) (repository.StripeRefund, error) {
+	p.inspectionCalls.Add(1)
+	if p.err != nil {
+		return repository.StripeRefund{}, p.err
+	}
+	if p.result.ID != id {
+		return repository.StripeRefund{}, fmt.Errorf("unknown synthetic refund")
+	}
+	return p.result, nil
 }
 
 func (p *isolatedRefundProvider) CreateRefund(_ context.Context, paymentIntent string, amount int64, key, folio string) (repository.StripeRefund, error) {

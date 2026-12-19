@@ -19,6 +19,16 @@ type refundBackend struct {
 
 func (b *refundBackend) Call(method, path, key string, input stripe.ParamsContainer, output stripe.LastResponseSetter) error {
 	b.calls++
+	if method == "GET" && path == "/v1/refunds/re_isolated" && key == "sk_test_isolated" {
+		r, ok := output.(*stripe.Refund)
+		if !ok {
+			b.t.Fatal("unexpected refund inspection response target")
+		}
+		*r = stripe.Refund{ID: "re_isolated", PaymentIntent: &stripe.PaymentIntent{ID: "pi_isolated"},
+			Amount: 12500, Currency: stripe.CurrencyMXN, Status: stripe.RefundStatusSucceeded,
+			Metadata: map[string]string{"osmi_refund_request": "refund-isolated"}}
+		return nil
+	}
 	if method != "POST" || path != "/v1/refunds" || key != "sk_test_isolated" {
 		b.t.Fatalf("unexpected Stripe request: %s %s", method, path)
 	}
@@ -40,6 +50,25 @@ func (b *refundBackend) Call(method, path, key string, input stripe.ParamsContai
 		Metadata: map[string]string{"osmi_refund_request": "refund-isolated"},
 	}
 	return nil
+}
+
+func TestStripeRefundInspectionIsReadOnlyAndChecksIdentity(t *testing.T) {
+	previousBackend, previousKey := stripe.GetBackend(stripe.APIBackend), stripe.Key
+	b := &refundBackend{t: t}
+	stripe.SetBackend(stripe.APIBackend, b)
+	t.Cleanup(func() { stripe.SetBackend(stripe.APIBackend, previousBackend); stripe.Key = previousKey })
+	client := NewStripeClient("sk_test_isolated")
+	result, err := client.RetrieveRefund(context.Background(), "re_isolated")
+	if err != nil || result.ID != "re_isolated" || result.PaymentIntentID != "pi_isolated" ||
+		result.AmountMinor != 12500 || result.Status != "succeeded" || result.RequestPublicID != "refund-isolated" {
+		t.Fatalf("provider inspection mismatch: %+v err=%v", result, err)
+	}
+	if b.calls != 1 {
+		t.Fatalf("expected one GET, got %d calls", b.calls)
+	}
+	if _, err := client.RetrieveRefund(context.Background(), "invalid"); err == nil || b.calls != 1 {
+		t.Fatal("invalid refund identity reached provider")
+	}
 }
 
 func TestStripeRefundAdapterUsesPersistedIdentityAndNeverCallsNetwork(t *testing.T) {

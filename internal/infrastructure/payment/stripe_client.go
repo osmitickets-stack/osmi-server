@@ -41,6 +41,29 @@ func (c *StripeClient) CreateRefund(ctx context.Context, paymentIntent string, a
 	}, nil
 }
 
+// RetrieveRefund reads a known provider refund before an authorized manual
+// resolution. It never creates or retries a refund.
+func (c *StripeClient) RetrieveRefund(ctx context.Context, refundID string) (repository.StripeRefund, error) {
+	if c == nil || c.secretKey == "" || len(refundID) < 4 || refundID[:3] != "re_" {
+		return repository.StripeRefund{}, fmt.Errorf("refund provider configuration or identity unavailable")
+	}
+	params := &stripe.RefundParams{}
+	params.Context = ctx
+	result, err := refund.Get(refundID, params)
+	if err != nil {
+		return repository.StripeRefund{}, err
+	}
+	if result == nil || result.ID != refundID || result.PaymentIntent == nil {
+		return repository.StripeRefund{}, fmt.Errorf("refund provider returned incomplete identity")
+	}
+	return repository.StripeRefund{
+		ID: result.ID, PaymentIntentID: result.PaymentIntent.ID,
+		RequestPublicID: result.Metadata["osmi_refund_request"],
+		AmountMinor:     result.Amount, Currency: string(result.Currency),
+		Status: string(result.Status), Reason: string(result.Reason),
+	}, nil
+}
+
 func NewStripeClient(secretKey string) *StripeClient {
 	stripe.Key = secretKey
 

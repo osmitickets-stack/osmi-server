@@ -231,6 +231,8 @@ No public route should reach a customer profile, scanner mutation, ticket QR,
 transfer or management operation. Method and path matching must remain exact;
 adding a new protobuf route requires an explicit Gateway allowlist review.
 
+**Conciliación externa A5.1.22 (2026-12-18):** `TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration` PASS en PostgreSQL `osmidb_test` migración 22; `go test -race` terminó PASS tras compilar dependencias Windows. Dos administradores concurrentes produjeron una sola asignación; proveedor `pending`, importe distinto, boleto inexistente/transferido, usuario anónimo y resolución repetida fueron rechazados. Una lectura del proveedor por ID precede cualquier cambio; el QR seleccionado queda invalidado solo tras `succeeded` confirmado y el otro boleto conserva check-in. Stripe en memoria, Gateway anónimo denegado, TypeScript y Edge con API simulada PASS. El primer Edge falló por una aserción del test (`aria-label` no es texto visible); se corrigió y pasó. A5.1.22 continúa PARCIAL por avisos, invitado con prueba vencida, fallos/ambigüedad del proveedor, responsable/alerta y concurrencia restante. Producción intacta.
+
 ## A5.1 master-control crosswalk (2026-12-09)
 
 Source: `OSMI_A5_lista_maestra_reglas_y_pruebas.md`. Statuses describe the
