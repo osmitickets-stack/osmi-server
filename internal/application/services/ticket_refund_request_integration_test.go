@@ -2,8 +2,10 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,8 +15,33 @@ import (
 	orderdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/order"
 	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
+	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/email"
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 )
+
+type isolatedRefundNoticeSender struct{ calls int }
+
+type isolatedGuestChallengeSender struct {
+	calls           int
+	recipient, code string
+	attempt         uuid.UUID
+}
+
+func (s *isolatedGuestChallengeSender) SendRefundGuestChallenge(recipient, code string, attempt uuid.UUID) (string, error) {
+	s.calls++
+	s.recipient = recipient
+	s.code = code
+	s.attempt = attempt
+	return "ses-isolated-guest", nil
+}
+
+func (s *isolatedRefundNoticeSender) SendRefundNotice(_ string, _ string, _ string, _ uuid.UUID) (string, error) {
+	s.calls++
+	if s.calls == 2 {
+		return "", context.DeadlineExceeded
+	}
+	return fmt.Sprintf("ses-refund-notice-%d", s.calls), nil
+}
 
 type isolatedRefundProvider struct {
 	result          repository.StripeRefund
@@ -80,6 +107,10 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		mailboxHash := sha256.Sum256([]byte(strings.ToLower(buyerEmail)))
+		if _, err := pool.Exec(cleanup, `DELETE FROM notifications.email_suppressions WHERE recipient_sha256=$1`, fmt.Sprintf("%x", mailboxHash)); err != nil {
+			t.Error(err)
+		}
 		if externalRefundID != 0 {
 			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE id=$1`, externalRefundID); err != nil {
 				t.Error(err)
@@ -292,6 +323,51 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if len(rejectedView.History) != 2 || rejectedView.History[0].Status != "requested" || rejectedView.History[1].Status != "rejected" {
 		t.Fatalf("private refund history did not record rejection: %+v", rejectedView.History)
 	}
+	var noticeCount int
+	var safeNotice bool
+	if err := pool.QueryRow(ctx, `SELECT count(*),coalesce(bool_and(status='pending' AND
+		position($2 in body)>0 AND position('10.00 MXN' in body)>0 AND
+		position('pi_' in body)=0 AND position('qr_code' in body)=0),false)
+		FROM notifications.messages WHERE refund_audit_id IN
+		(SELECT id FROM billing.refund_request_audit WHERE request_id=$1)`, rejectedRequestID, issued[0].PublicID).Scan(&noticeCount, &safeNotice); err != nil || noticeCount != 2 || !safeNotice {
+		t.Fatalf("refund notices were missing or exposed internal data: count=%d safe=%t err=%v", noticeCount, safeNotice, err)
+	}
+	// A transport timeout is uncertain; the job must not schedule another send.
+	sender := &isolatedRefundNoticeSender{}
+	dispatcher := email.NewRefundNoticeDispatcher(pool, sender)
+	for i := 0; i < 2; i++ {
+		if processed, _ := dispatcher.ProcessOne(ctx); !processed {
+			t.Fatal("missing synthetic refund notice")
+		}
+	}
+	if processed, err := dispatcher.ProcessOne(ctx); err != nil || processed || sender.calls != 2 {
+		t.Fatalf("uncertain notice was blindly retried: processed=%t calls=%d err=%v", processed, sender.calls, err)
+	}
+	var accepted, uncertain int
+	var uncertainAttempt uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='accepted'),
+		count(*) FILTER (WHERE status='acceptance_unknown'),
+		max(current_attempt_id::text) FILTER (WHERE status='acceptance_unknown')
+		FROM notifications.messages WHERE refund_audit_id IN
+		(SELECT id FROM billing.refund_request_audit WHERE request_id=$1)`, rejectedRequestID).Scan(&accepted, &uncertain, &uncertainAttempt); err != nil || accepted != 1 || uncertain != 1 {
+		t.Fatalf("refund notice acceptance states incorrect: accepted=%d uncertain=%d err=%v", accepted, uncertain, err)
+	}
+	t.Setenv("OSMI_TICKET_REFUNDS_ENABLED", "true")
+	feedback := &email.SESEvent{EventType: "Delivery", AttemptID: uncertainAttempt}
+	feedback.Mail.MessageID = "ses-confirmed-refund-notice"
+	feedback.Mail.Destination = []string{buyerEmail}
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, feedback); err != nil {
+		t.Fatalf("refund notice feedback: %v", err)
+	}
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, feedback); err != nil {
+		t.Fatalf("duplicate refund notice feedback: %v", err)
+	}
+	var delivered, acceptedAfter int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='delivered'),count(*) FILTER (WHERE status='accepted')
+		FROM notifications.messages WHERE refund_audit_id IN
+		(SELECT id FROM billing.refund_request_audit WHERE request_id=$1)`, rejectedRequestID).Scan(&delivered, &acceptedAfter); err != nil || delivered != 1 || acceptedAfter != 1 {
+		t.Fatalf("SES delivery did not reconcile only the matching notice: delivered=%d accepted=%d err=%v", delivered, acceptedAfter, err)
+	}
 	var rejectedState string
 	var rejectedClaims int
 	if err := pool.QueryRow(ctx, `SELECT status,(SELECT count(*) FROM billing.refund_ticket_claims WHERE request_id=$1)
@@ -459,5 +535,127 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if _, err := request.ListAdminQueue(adminCtx, 1, 20); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatalf("inactive administrator retained refund queue access: %v", err)
+	}
+	// A guest's checkout proof expires after 24 hours. An email challenge grants
+	// bounded access only to this refund, not to another request on the order.
+	if _, err := pool.Exec(ctx, `UPDATE billing.orders SET metadata=jsonb_set(metadata,
+		'{checkout_proof_expires_at}',to_jsonb('2020-01-01T00:00:00Z'::text)) WHERE id=$1`, order.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.Get(ctx, folio, proof); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("expired checkout proof retained access: %v", err)
+	}
+	challenge := &isolatedGuestChallengeSender{}
+	request.SetGuestChallengeSender(challenge)
+	if err := request.StartGuestAccess(ctx, uuid.NewString(), buyerEmail); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.StartGuestAccess(ctx, folio, "other@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if challenge.calls != 0 {
+		t.Fatal("unknown or wrong mailbox triggered a challenge")
+	}
+	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
+		t.Fatal(err)
+	}
+	if challenge.calls != 1 || challenge.recipient != buyerEmail || len(challenge.code) != 43 || challenge.attempt == uuid.Nil {
+		t.Fatal("guest challenge did not use the original purchase channel")
+	}
+	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil || challenge.calls != 1 {
+		t.Fatalf("immediate duplicate challenge was sent: calls=%d err=%v", challenge.calls, err)
+	}
+	challengeFeedback := &email.SESEvent{EventType: "Delivery", AttemptID: challenge.attempt}
+	challengeFeedback.Mail.MessageID = "ses-isolated-guest"
+	challengeFeedback.Mail.Destination = []string{"other@example.invalid"}
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, challengeFeedback); err == nil {
+		t.Fatal("guest challenge feedback from another recipient was accepted")
+	}
+	challengeFeedback.Mail.Destination = []string{buyerEmail}
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, challengeFeedback); err != nil {
+		t.Fatalf("guest challenge delivery was not recorded: %v", err)
+	}
+	var challengeDelivery string
+	if err := pool.QueryRow(ctx, `SELECT challenge_delivery_status FROM billing.refund_guest_access WHERE request_id=$1`, requestID).Scan(&challengeDelivery); err != nil || challengeDelivery != "delivered" {
+		t.Fatalf("guest challenge delivery state incorrect: %s %v", challengeDelivery, err)
+	}
+	if _, err := request.GetWithGuestToken(ctx, folio, "", "wrong"); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("folio plus invalid token granted access")
+	}
+	if _, err := request.VerifyGuestAccess(ctx, folio, strings.Repeat("x", 43)); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("wrong challenge code was accepted")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_expires_at=now()-interval '1 second' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.VerifyGuestAccess(ctx, folio, challenge.code); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("expired guest code granted access")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_expires_at=now()+interval '15 minutes' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	token, err := request.VerifyGuestAccess(ctx, folio, challenge.code)
+	if err != nil || len(token) != 43 {
+		t.Fatalf("valid guest challenge failed: %v", err)
+	}
+	if _, err := request.VerifyGuestAccess(ctx, folio, challenge.code); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("challenge code was reusable")
+	}
+	if view, err := request.GetWithGuestToken(ctx, folio, "", token); err != nil || view.Folio != folio {
+		t.Fatalf("scoped guest token could not read its request: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET access_expires_at=now()-interval '1 second' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.GetWithGuestToken(ctx, folio, "", token); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("expired guest token granted access")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET access_expires_at=now()+interval '30 minutes' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.GetWithGuestToken(ctx, rejectedFolio, "", token); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("guest token read another request on the order")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET access_uses=20 WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.GetWithGuestToken(ctx, folio, "", token); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("exhausted guest token retained access")
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET updated_at=now()-interval '2 minutes' WHERE request_id=$1`, requestID); err != nil {
+			t.Fatal(err)
+		}
+		if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if challenge.calls != 3 {
+		t.Fatalf("hourly challenge cap failed: sends=%d", challenge.calls)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := request.VerifyGuestAccess(ctx, folio, strings.Repeat("z", 43)); !errors.Is(err, ErrTicketRefundUnavailable) {
+			t.Fatal("wrong challenge accepted")
+		}
+	}
+	if _, err := request.VerifyGuestAccess(ctx, folio, challenge.code); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("exhausted challenge permitted access")
+	}
+	// A permanent bounce of the latest challenge suppresses only this mailbox.
+	// The generic recovery response remains unchanged and no new mail is sent.
+	bounceJSON := fmt.Sprintf(`{"eventType":"Bounce","mail":{"messageId":"ses-isolated-guest","destination":[%q],"tags":{"osmi_attempt_id":[%q]}},"bounce":{"bounceType":"Permanent","bouncedRecipients":[{"emailAddress":%q}]}}`, buyerEmail, challenge.attempt.String(), buyerEmail)
+	bounce, err := email.DecodeSESEvent([]byte(bounceJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, bounce); err != nil {
+		t.Fatalf("permanent challenge bounce was not recorded: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_window_count=0,
+		updated_at=now()-interval '2 minutes' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil || challenge.calls != 3 {
+		t.Fatalf("suppressed guest mailbox was emailed again: calls=%d err=%v", challenge.calls, err)
 	}
 }

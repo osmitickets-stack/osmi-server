@@ -22,10 +22,11 @@ var ErrTicketRefundUnavailable = errors.New("ticket refund request is unavailabl
 // TicketRefundRequestService accepts a ticket-level request. It never invokes
 // Stripe or blocks a credential; those are separate authorized transitions.
 type TicketRefundRequestService struct {
-	tickets    repository.TicketRepository
-	access     *BuyerAuthorizationService
-	provider   TicketRefundProvider
-	reconciler TicketRefundReconciler
+	tickets         repository.TicketRepository
+	access          *BuyerAuthorizationService
+	provider        TicketRefundProvider
+	reconciler      TicketRefundReconciler
+	challengeSender RefundGuestChallengeSender
 }
 
 // TicketRefundProvider is injected so isolated tests cannot call Stripe.
@@ -283,6 +284,10 @@ func (s *TicketRefundRequestService) ListEligible(ctx context.Context, orderPubl
 // Get lets a buyer inspect a refund only after proving access to its order.
 // The same generic error is used for an unknown folio and denied access.
 func (s *TicketRefundRequestService) Get(ctx context.Context, folio, guestProof string) (*TicketRefundView, error) {
+	return s.GetWithGuestToken(ctx, folio, guestProof, "")
+}
+
+func (s *TicketRefundRequestService) GetWithGuestToken(ctx context.Context, folio, guestProof, guestToken string) (*TicketRefundView, error) {
 	if s == nil || s.tickets == nil || s.access == nil {
 		return nil, ErrTicketRefundUnavailable
 	}
@@ -301,7 +306,9 @@ func (s *TicketRefundRequestService) Get(ctx context.Context, folio, guestProof 
 		return nil, ErrTicketRefundUnavailable
 	}
 	if err := s.access.RequireOrderAccess(ctx, orderPublicID, guestProof); err != nil {
-		return nil, ErrTicketRefundUnavailable
+		if guestToken == "" || s.requireGuestAccessTokenTx(ctx, tx, requestUUID, guestToken) != nil {
+			return nil, ErrTicketRefundUnavailable
+		}
 	}
 	view, err := loadTicketRefundView(ctx, tx, requestUUID)
 	if err != nil {

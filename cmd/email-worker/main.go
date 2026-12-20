@@ -68,6 +68,10 @@ func main() {
 	}
 	dispatcher := email.NewTicketEmailDispatcher(database.Pool, sender)
 	go dispatchLoop(ctx, outbox, dispatcher)
+	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
+		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),
+			email.NewRefundNoticeDispatcher(database.Pool, sender))
+	}
 	for {
 		if err := receiveEvents(ctx, queue, queueURL, outbox); err != nil {
 			log.Printf("SES event receive failed: %T", err)
@@ -75,6 +79,28 @@ func main() {
 		} else {
 			writeHeartbeat(receiveBeat)
 		}
+	}
+}
+
+func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dispatcher *email.RefundNoticeDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		if err := outbox.HoldExpiredLeases(runCtx); err != nil {
+			log.Printf("refund notice lease maintenance failed: %T", err)
+		}
+		for i := 0; i < 10; i++ {
+			processed, err := dispatcher.ProcessOne(runCtx)
+			if err != nil {
+				log.Printf("refund notice dispatch: %v", err)
+			}
+			if !processed {
+				break
+			}
+		}
+		cancel()
+		<-ticker.C
 	}
 }
 

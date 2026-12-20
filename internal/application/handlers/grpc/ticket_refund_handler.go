@@ -39,7 +39,7 @@ func (h *Handler) GetTicketRefund(ctx context.Context, req *osmi.GetTicketRefund
 	if h.refundHandler == nil || h.refundHandler.service == nil {
 		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
 	}
-	view, err := h.refundHandler.service.Get(ctx, req.GetFolio(), req.GetCheckoutProof())
+	view, err := h.refundHandler.service.GetWithGuestToken(ctx, req.GetFolio(), req.GetCheckoutProof(), req.GetGuestAccessToken())
 	if err != nil {
 		view, err = h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
 		if err != nil {
@@ -47,6 +47,28 @@ func (h *Handler) GetTicketRefund(ctx context.Context, req *osmi.GetTicketRefund
 		}
 	}
 	return ticketRefundResponse(view), nil
+}
+
+func (h *Handler) StartRefundGuestAccess(ctx context.Context, req *osmi.StartRefundGuestAccessRequest) (*osmi.Empty, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.StartGuestAccess(ctx, req.GetFolio(), req.GetEmail()); err != nil {
+		return nil, status.Error(codes.Unavailable, "guest access is unavailable")
+	}
+	// Identical response for an unknown folio, wrong email or queued challenge.
+	return &osmi.Empty{}, nil
+}
+
+func (h *Handler) VerifyRefundGuestAccess(ctx context.Context, req *osmi.VerifyRefundGuestAccessRequest) (*osmi.VerifyRefundGuestAccessResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	token, err := h.refundHandler.service.VerifyGuestAccess(ctx, req.GetFolio(), req.GetCode())
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "guest access is unavailable")
+	}
+	return &osmi.VerifyRefundGuestAccessResponse{AccessToken: token}, nil
 }
 
 func (h *Handler) ListRefundEligibleTickets(ctx context.Context, req *osmi.ListRefundEligibleTicketsRequest) (*osmi.ListRefundEligibleTicketsResponse, error) {
