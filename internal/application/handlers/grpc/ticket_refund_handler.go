@@ -159,6 +159,8 @@ func (h *Handler) ListTicketRefundQueue(ctx context.Context, req *osmi.ListTicke
 	}
 	result := &osmi.ListTicketRefundQueueResponse{
 		NextRequestPage: int32(queue.NextRequestPage), NextExceptionPage: int32(queue.NextExceptionPage),
+		OpenReviewCases: queue.OpenReviewCases, OverdueReviewCases: queue.OverdueReviewCases,
+		UnassignedReviewCases: queue.UnassignedReviewCases,
 	}
 	for _, item := range queue.Requests {
 		entry := &osmi.RefundQueueRequest{Folio: item.Folio, OrderId: item.OrderID, Status: item.Status,
@@ -167,6 +169,11 @@ func (h *Handler) ListTicketRefundQueue(ctx context.Context, req *osmi.ListTicke
 		if item.ProcessingAt != nil {
 			entry.ProcessingAt = timestamppb.New(*item.ProcessingAt)
 		}
+		entry.ReviewOwner = item.ReviewOwner
+		entry.ReviewOverdue = item.ReviewOverdue
+		if item.ReviewDueAt != nil {
+			entry.ReviewDueAt = timestamppb.New(*item.ReviewDueAt)
+		}
 		result.Requests = append(result.Requests, entry)
 	}
 	for _, item := range queue.Exceptions {
@@ -174,7 +181,11 @@ func (h *Handler) ListTicketRefundQueue(ctx context.Context, req *osmi.ListTicke
 			ProviderRefundId: item.ProviderRefundID, OrderId: item.OrderID,
 			ProviderStatus: item.ProviderStatus, AmountMinor: item.AmountMinor,
 			Currency: item.Currency, CreatedAt: timestamppb.New(item.CreatedAt),
+			ReviewOwner: item.ReviewOwner, ReviewOverdue: item.ReviewOverdue,
 		})
+		if item.ReviewDueAt != nil {
+			result.Exceptions[len(result.Exceptions)-1].ReviewDueAt = timestamppb.New(*item.ReviewDueAt)
+		}
 	}
 	return result, nil
 }
@@ -187,6 +198,20 @@ func (h *Handler) ResolveExternalTicketRefund(ctx context.Context, req *osmi.Res
 		return nil, status.Error(codes.FailedPrecondition, "refund requires verified review")
 	}
 	return &osmi.Empty{}, nil
+}
+
+func (h *Handler) ResolveLinkedTicketRefund(ctx context.Context, req *osmi.ResolveLinkedTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.ResolveLinkedRefund(ctx, req.GetFolio(), req.GetExplanation()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund outcome remains under review")
+	}
+	view, err := h.refundHandler.service.GetForAdmin(ctx, req.GetFolio())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "refund status is unavailable")
+	}
+	return ticketRefundResponse(view), nil
 }
 
 func ticketRefundResponse(view *services.TicketRefundView) *osmi.TicketRefundResponse {

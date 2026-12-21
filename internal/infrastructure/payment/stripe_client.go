@@ -64,6 +64,39 @@ func (c *StripeClient) RetrieveRefund(ctx context.Context, refundID string) (rep
 	}, nil
 }
 
+// ListRefundsForPaymentIntent completes Stripe pagination before returning.
+// An incomplete provider read must never be interpreted as proof that a
+// timed-out refund did not happen. This method performs GET requests only.
+func (c *StripeClient) ListRefundsForPaymentIntent(ctx context.Context, paymentIntent string) ([]repository.StripeRefund, error) {
+	if c == nil || c.secretKey == "" || len(paymentIntent) < 4 || paymentIntent[:3] != "pi_" {
+		return nil, fmt.Errorf("refund provider configuration or payment identity unavailable")
+	}
+	params := &stripe.RefundListParams{PaymentIntent: stripe.String(paymentIntent)}
+	params.Context = ctx
+	params.Limit = stripe.Int64(100)
+	iterator := refund.List(params)
+	results := make([]repository.StripeRefund, 0)
+	for iterator.Next() {
+		item := iterator.Refund()
+		if item == nil || item.ID == "" || item.PaymentIntent == nil || item.PaymentIntent.ID != paymentIntent {
+			return nil, fmt.Errorf("refund provider list returned an incomplete or mismatched identity")
+		}
+		results = append(results, repository.StripeRefund{
+			ID: item.ID, PaymentIntentID: item.PaymentIntent.ID,
+			RequestPublicID: item.Metadata["osmi_refund_request"],
+			AmountMinor:     item.Amount, Currency: string(item.Currency),
+			Status: string(item.Status), Reason: string(item.Reason),
+		})
+		if len(results) > 1000 {
+			return nil, fmt.Errorf("refund provider list exceeds reconciliation limit")
+		}
+	}
+	if err := iterator.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 func NewStripeClient(secretKey string) *StripeClient {
 	stripe.Key = secretKey
 

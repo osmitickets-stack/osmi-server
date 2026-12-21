@@ -151,6 +151,12 @@ func (s *TicketRefundRequestService) ResolveExternalRefund(ctx context.Context, 
 		refundID, fmt.Sprintf("Provider verified; ticket association reviewed: %s", explanation)); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `UPDATE billing.refund_review_cases
+		SET status='resolved',resolved_at=now(),resolved_by=$2,
+		resolution_source='admin_verified',resolution_note='Provider success and selected tickets verified'
+		WHERE refund_id=$1 AND status='open'`, refundID, actorID); err != nil {
+		return err
+	}
 	if orderStatus == "completed" {
 		var remaining, unresolved int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ticketing.tickets WHERE order_id=$1 AND status NOT IN ('refunded','cancelled','expired')`, orderID).Scan(&remaining); err != nil {

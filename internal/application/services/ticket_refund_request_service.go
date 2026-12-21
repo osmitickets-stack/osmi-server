@@ -70,19 +70,52 @@ func (s *TicketRefundRequestService) ExecuteProviderRefund(ctx context.Context, 
 		return err
 	}
 	if time.Since(started) >= 23*time.Hour {
-		return repository.ErrRefundReviewRequired
+		return s.holdRefundForReview(ctx, requestUUID)
 	}
 	result, err := s.provider.CreateRefund(ctx, paymentIntent, amount, key, folio)
 	if err != nil {
 		// A timeout may occur after Stripe accepted the refund. Never release the
 		// selected QR or issue a new idempotency key from this error alone.
-		return repository.ErrRefundReviewRequired
+		return s.holdRefundForReview(ctx, requestUUID)
 	}
 	if result.PaymentIntentID != paymentIntent || result.RequestPublicID != folio ||
 		result.AmountMinor != amount || !strings.EqualFold(result.Currency, "MXN") || !strings.HasPrefix(result.ID, "re_") {
-		return repository.ErrRefundReviewRequired
+		return s.holdRefundForReview(ctx, requestUUID)
 	}
 	return s.reconciler.ReconcileStripeRefund(ctx, result)
+}
+
+// The approver is responsible for investigating an uncertain provider result.
+// This persistent case never changes the financial ledger or ticket hold.
+func (s *TicketRefundRequestService) holdRefundForReview(ctx context.Context, requestUUID uuid.UUID) error {
+	tx, err := s.tickets.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	actorID, err := s.adminID(ctx, tx)
+	if err != nil {
+		return ErrTicketRefundUnavailable
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO billing.refund_review_cases(request_id,owner_user_id)
+		SELECT id,coalesce(approved_by,$2) FROM billing.refund_requests
+		WHERE public_uuid=$1 AND status IN ('processing','review_required')
+		ON CONFLICT(request_id) DO NOTHING`, requestUUID, actorID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing.refund_review_cases c
+			JOIN billing.refund_requests r ON r.id=c.request_id
+			WHERE r.public_uuid=$1 AND c.status='open')`, requestUUID).Scan(&exists); err != nil || !exists {
+			return ErrTicketRefundUnavailable
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return repository.ErrRefundReviewRequired
 }
 
 // TicketRefundView contains public identifiers and amounts already fixed in
@@ -116,9 +149,10 @@ type RefundEligibleTicket struct {
 // RefundAdminQueue keeps ticket requests and unassigned provider refunds
 // visible to active administrators. It contains no buyer contact or QR data.
 type RefundAdminQueue struct {
-	Requests                           []RefundAdminRequest
-	Exceptions                         []RefundAdminException
-	NextRequestPage, NextExceptionPage int
+	Requests                                                   []RefundAdminRequest
+	Exceptions                                                 []RefundAdminException
+	NextRequestPage, NextExceptionPage                         int
+	OpenReviewCases, OverdueReviewCases, UnassignedReviewCases int64
 }
 
 type RefundAdminRequest struct {
@@ -127,12 +161,18 @@ type RefundAdminRequest struct {
 	TicketCount                      int32
 	RequestedAt                      time.Time
 	ProcessingAt                     *time.Time
+	ReviewOwner                      string
+	ReviewDueAt                      *time.Time
+	ReviewOverdue                    bool
 }
 
 type RefundAdminException struct {
 	ProviderRefundID, OrderID, ProviderStatus, Currency string
 	AmountMinor                                         int64
 	CreatedAt                                           time.Time
+	ReviewOwner                                         string
+	ReviewDueAt                                         *time.Time
+	ReviewOverdue                                       bool
 }
 
 // ListAdminQueue gives operators a bounded view of cases that still require
@@ -151,10 +191,17 @@ func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, p
 		return nil, ErrTicketRefundUnavailable
 	}
 	result := &RefundAdminQueue{}
+	if err := tx.QueryRow(ctx, `SELECT open_cases,overdue_cases,unassigned_cases FROM billing.refund_review_alert_counts`).
+		Scan(&result.OpenReviewCases, &result.OverdueReviewCases, &result.UnassignedReviewCases); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `SELECT r.public_uuid::text,o.public_uuid::text,r.status,r.requested_minor,
 		o.currency::text,r.requested_at,r.processing_at,
-		(SELECT count(*) FROM billing.refund_request_tickets rt WHERE rt.request_id=r.id)
+		(SELECT count(*) FROM billing.refund_request_tickets rt WHERE rt.request_id=r.id),
+		CASE WHEN c.owner_user_id IS NULL THEN 'Equipo administrador' ELSE 'Administrador asignado' END,
+		c.due_at,COALESCE(c.due_at<now(),false)
 		FROM billing.refund_requests r JOIN billing.orders o ON o.id=r.order_id
+		LEFT JOIN billing.refund_review_cases c ON c.request_id=r.id AND c.status='open'
 		WHERE r.status IN ('requested','approved','processing','review_required')
 		ORDER BY r.requested_at,r.id LIMIT $1 OFFSET $2`, pageSize+1, (page-1)*pageSize)
 	if err != nil {
@@ -164,7 +211,8 @@ func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, p
 		var item RefundAdminRequest
 		var count int64
 		if err := rows.Scan(&item.Folio, &item.OrderID, &item.Status, &item.RequestedMinor,
-			&item.Currency, &item.RequestedAt, &item.ProcessingAt, &count); err != nil {
+			&item.Currency, &item.RequestedAt, &item.ProcessingAt, &count,
+			&item.ReviewOwner, &item.ReviewDueAt, &item.ReviewOverdue); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -181,8 +229,11 @@ func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, p
 		result.NextRequestPage = page + 1
 	}
 	rows, err = tx.Query(ctx, `SELECT r.provider_refund_id,o.public_uuid::text,r.status,
-		round(r.refund_amount*100)::bigint,r.currency::text,r.created_at
+		round(r.refund_amount*100)::bigint,r.currency::text,r.created_at,
+		CASE WHEN c.owner_user_id IS NULL THEN 'Equipo administrador' ELSE 'Administrador asignado' END,
+		c.due_at,COALESCE(c.due_at<now(),false)
 		FROM billing.refunds r JOIN billing.orders o ON o.id=r.order_id
+		LEFT JOIN billing.refund_review_cases c ON c.refund_id=r.id AND c.status='open'
 		WHERE r.reconciliation_status='review_required' AND r.request_id IS NULL
 		AND r.provider_refund_id IS NOT NULL
 		ORDER BY r.created_at,r.id LIMIT $1 OFFSET $2`, pageSize+1, (page-1)*pageSize)
@@ -192,7 +243,8 @@ func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, p
 	for rows.Next() {
 		var item RefundAdminException
 		if err := rows.Scan(&item.ProviderRefundID, &item.OrderID, &item.ProviderStatus,
-			&item.AmountMinor, &item.Currency, &item.CreatedAt); err != nil {
+			&item.AmountMinor, &item.Currency, &item.CreatedAt,
+			&item.ReviewOwner, &item.ReviewDueAt, &item.ReviewOverdue); err != nil {
 			rows.Close()
 			return nil, err
 		}

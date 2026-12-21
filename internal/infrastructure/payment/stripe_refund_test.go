@@ -1,12 +1,68 @@
 package payment
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 
 	"github.com/stripe/stripe-go/v83"
 )
+
+type refundListBackend struct {
+	stripe.Backend
+	t          *testing.T
+	calls      int
+	failSecond bool
+}
+
+func (b *refundListBackend) CallRaw(method, path, key string, input []byte, _ *stripe.Params, output stripe.LastResponseSetter) error {
+	b.calls++
+	if method != "GET" || path != "/v1/refunds" || key != "sk_test_isolated" ||
+		!bytes.Contains(input, []byte("payment_intent=pi_isolated")) {
+		b.t.Fatalf("refund list escaped the read-only PaymentIntent scope")
+	}
+	if b.failSecond && b.calls == 2 {
+		return errors.New("synthetic second page failure")
+	}
+	list, ok := output.(*stripe.RefundList)
+	if !ok {
+		b.t.Fatal("unexpected refund list response target")
+	}
+	item := &stripe.Refund{
+		PaymentIntent: &stripe.PaymentIntent{ID: "pi_isolated"}, Amount: 12500,
+		Currency: stripe.CurrencyMXN, Status: stripe.RefundStatusSucceeded,
+		Metadata: map[string]string{"osmi_refund_request": "refund-isolated"},
+	}
+	if b.calls == 1 {
+		item.ID = "re_first"
+		list.HasMore = true
+	} else {
+		item.ID = "re_second"
+	}
+	list.Data = []*stripe.Refund{item}
+	return nil
+}
+
+func TestStripeRefundListCompletesPagesBeforeReturning(t *testing.T) {
+	previousBackend, previousKey := stripe.GetBackend(stripe.APIBackend), stripe.Key
+	b := &refundListBackend{t: t}
+	stripe.SetBackend(stripe.APIBackend, b)
+	t.Cleanup(func() { stripe.SetBackend(stripe.APIBackend, previousBackend); stripe.Key = previousKey })
+	client := NewStripeClient("sk_test_isolated")
+	items, err := client.ListRefundsForPaymentIntent(context.Background(), "pi_isolated")
+	if err != nil || len(items) != 2 || items[0].ID != "re_first" || items[1].ID != "re_second" || b.calls != 2 {
+		t.Fatalf("paginated read was incomplete: count=%d calls=%d err=%v", len(items), b.calls, err)
+	}
+	b.calls = 0
+	b.failSecond = true
+	if items, err = client.ListRefundsForPaymentIntent(context.Background(), "pi_isolated"); err == nil || items != nil {
+		t.Fatal("partial provider read was treated as authoritative")
+	}
+	if _, err := client.ListRefundsForPaymentIntent(context.Background(), "invalid"); err == nil || b.calls != 2 {
+		t.Fatal("invalid payment identity reached the provider")
+	}
+}
 
 // refundBackend has no network implementation. The adapter must pass the
 // previously persisted amount, PaymentIntent, folio and idempotency key.

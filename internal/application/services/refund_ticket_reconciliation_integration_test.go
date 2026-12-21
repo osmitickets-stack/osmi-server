@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"sync"
 	"testing"
 	"time"
 
+	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 )
@@ -18,7 +20,7 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 	defer cancel()
 	typeID := concurrencyTicketType(t, pool, 2)
 	providerID := ensureStripeTestProvider(t, pool)
-	var eventID, orderID, paymentID, requestID int64
+	var eventID, orderID, paymentID, requestID, syntheticAdminID int64
 	var ticketIDs [2]int64
 	var requestPublicID string
 	suffix := time.Now().UnixNano()
@@ -79,6 +81,13 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE request_id=$1`, requestID); err != nil {
+			t.Error(err)
+		}
+		if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE refund_id IN
+			(SELECT id FROM billing.refunds WHERE payment_id=$1)`, paymentID); err != nil {
+			t.Error(err)
+		}
 		for _, q := range []string{
 			`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
 			`DELETE FROM billing.refund_ticket_holds WHERE request_id=$1`,
@@ -111,12 +120,47 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 		if _, err := pool.Exec(cleanup, `DELETE FROM billing.orders WHERE id=$1`, orderID); err != nil {
 			t.Error(err)
 		}
+		if syntheticAdminID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, syntheticAdminID); err != nil {
+				t.Error(err)
+			}
+		}
 	})
 	repo := postgres.NewPaymentRepository(pool)
 	ticketRepo := postgres.NewTicketRepository(pool)
 	held, err := ticketRepo.IsRefundHeld(ctx, ticketIDs[0])
 	if err != nil || !held {
 		t.Fatalf("selected ticket lacks processing hold: held=%t err=%v", held, err)
+	}
+	var transferUsers, transferCustomers [2]int64
+	for i := range transferUsers {
+		email := fmt.Sprintf("a5-refund-transfer-%d-%d@example.invalid", suffix, i)
+		if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active)
+			VALUES($1,'synthetic-test-only',true) RETURNING id`, email).Scan(&transferUsers[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `INSERT INTO crm.customers(user_id,full_name,email)
+			VALUES($1,'Synthetic transfer',$2) RETURNING id`, transferUsers[i], email).Scan(&transferCustomers[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_, _ = pool.Exec(cleanup, `UPDATE ticketing.tickets SET customer_id=NULL WHERE id=$1`, ticketIDs[0])
+		for _, id := range transferCustomers {
+			if _, err := pool.Exec(cleanup, `DELETE FROM crm.customers WHERE id=$1`, id); err != nil {
+				t.Error(err)
+			}
+		}
+		for _, id := range transferUsers {
+			if _, err := pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, id); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.tickets SET customer_id=$1 WHERE id=$2`, transferCustomers[0], ticketIDs[0]); err != nil {
+		t.Fatal(err)
 	}
 	checkTx, err := pool.Begin(ctx)
 	if err != nil {
@@ -132,7 +176,26 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 		AmountMinor: 1000, Currency: "MXN", Status: "succeeded"}
 	start := make(chan struct{})
 	results := make(chan error, 2)
+	checkResult := make(chan error, 1)
+	transferResult := make(chan error, 1)
 	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		checkTx, err := pool.Begin(ctx)
+		if err != nil {
+			checkResult <- err
+			return
+		}
+		defer checkTx.Rollback(ctx)
+		checkResult <- ticketRepo.CheckInTx(ctx, checkTx, ticketIDs[0], time.Now(), "qr_code", "isolated", nil)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		transferResult <- ticketRepo.Transfer(ctx, ticketIDs[0], transferCustomers[0], transferCustomers[1], uuid.NewString(), "synthetic-new-qr")
+	}()
 	for range 2 {
 		wg.Add(1)
 		go func() {
@@ -148,6 +211,12 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 		if result != nil {
 			t.Fatalf("concurrent selected refund was not idempotent: %v", result)
 		}
+	}
+	if err := <-checkResult; !errors.Is(err, repository.ErrTicketNotAvailable) {
+		t.Fatalf("check-in raced through a selected refund: %v", err)
+	}
+	if err := <-transferResult; !errors.Is(err, repository.ErrTicketNotAvailable) {
+		t.Fatalf("transfer raced through a selected refund: %v", err)
 	}
 	var selectedState, otherState, requestState, paymentState string
 	var selectedAudit, soldQuantity int
@@ -186,6 +255,9 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
+		if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE request_id=$1`, failedRequestID); err != nil {
+			t.Error(err)
+		}
 		for _, q := range []string{
 			`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
 			`DELETE FROM billing.refund_ticket_holds WHERE request_id=$1`,
@@ -224,6 +296,32 @@ func TestRefundReconcilesOnlySelectedTicketIntegration(t *testing.T) {
 	held, err = ticketRepo.IsRefundHeld(ctx, ticketIDs[1])
 	if err != nil || failedState != "review_required" || !held || failureAudits != 1 {
 		t.Fatalf("provider failure reopened or duplicated review: status=%s held=%t audits=%d err=%v", failedState, held, failureAudits, err)
+	}
+	var adminPublicID string
+	if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active,is_superuser)
+		VALUES ($1,'synthetic-test-only',true,true) RETURNING id,public_uuid::text`,
+		fmt.Sprintf("a5-refund-failure-admin-%d@example.invalid", suffix)).Scan(&syntheticAdminID, &adminPublicID); err != nil {
+		t.Fatal(err)
+	}
+	request := NewTicketRefundRequestService(ticketRepo,
+		NewBuyerAuthorizationService(postgres.NewUserRepository(pool), postgres.NewCustomerRepository(pool)))
+	inspector := &isolatedRefundProvider{result: failed, paymentIntent: intentID,
+		amount: 1000, folio: failedRequestPublicID}
+	request.SetExecutionProvider(inspector, repo)
+	adminCtx := osmicontext.WithUserID(ctx, adminPublicID)
+	if err := request.ResolveLinkedRefund(adminCtx, failedRequestPublicID, "Synthetic provider failure confirmed"); err != nil {
+		t.Fatalf("verified failed refund could not be resolved: %v", err)
+	}
+	var resolvedCase, failedTicket string
+	if err := pool.QueryRow(ctx, `SELECT c.status,t.status::text FROM billing.refund_review_cases c
+		JOIN billing.refund_requests r ON r.id=c.request_id JOIN billing.refund_request_tickets rt ON rt.request_id=r.id
+		JOIN ticketing.tickets t ON t.id=rt.ticket_id WHERE r.id=$1`, failedRequestID).Scan(&resolvedCase, &failedTicket); err != nil {
+		t.Fatal(err)
+	}
+	held, err = ticketRepo.IsRefundHeld(ctx, ticketIDs[1])
+	if err != nil || held || resolvedCase != "resolved" || failedTicket != "sold" || inspector.calls != 0 || inspector.inspectionCalls.Load() != 1 {
+		t.Fatalf("verified failure changed ticket or created refund: hold=%t case=%s ticket=%s create=%d inspect=%d err=%v",
+			held, resolvedCase, failedTicket, inspector.calls, inspector.inspectionCalls.Load(), err)
 	}
 	external := repository.StripeRefund{ID: externalRefundID, PaymentIntentID: intentID, AmountMinor: 1000, Currency: "MXN", Status: "succeeded"}
 	if err := repo.ReconcileStripeRefund(ctx, external); !errors.Is(err, repository.ErrRefundReviewRequired) {

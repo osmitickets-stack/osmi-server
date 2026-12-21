@@ -1,5 +1,7 @@
 # A5.1.22 — Reembolsos vinculados a boletos (diseño en curso)
 
+**Estado actualizado:** migración 24 y conciliación vinculada probadas solo en PostgreSQL aislado. `ListRefundsForPaymentIntent` exige todas las páginas y luego `RetrieveRefund` verifica identidad, folio, pago, moneda e importe; una lectura incompleta o sin coincidencia no libera QR ni crea otra devolución. Fallo verificado libera únicamente los holds seleccionados y deja el boleto vendido; éxito verificado pasa por la conciliación existente. Un caso de revisión registra responsable/plazo y la UI privada muestra vencidos y no asignados, pero aún falta una alerta proactiva y asignación individual para excepciones externas. La carrera con check-in/transferencia del boleto retenido pasó. Antes de PASS local faltan esas dos garantías, la transición segura `failed`→éxito tardío verificado y la regresión de stack para las rutas nuevas. Producción y Stripe real intactos.
+
 Estado: **WIP local, no autorizado para producción**. Esta regla sustituye la decisión anterior de tratar todos los reembolsos parciales como casos manuales. No implica activar tarifas ni devolver dinero real.
 
 ## Hechos del sistema actual

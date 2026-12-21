@@ -48,6 +48,10 @@ type isolatedRefundProvider struct {
 	err             error
 	calls           int
 	key             string
+	paymentIntent   string
+	amount          int64
+	folio           string
+	listCalls       int
 	inspectionCalls atomic.Int32
 }
 
@@ -59,7 +63,27 @@ func (p *isolatedRefundProvider) RetrieveRefund(_ context.Context, id string) (r
 	if p.result.ID != id {
 		return repository.StripeRefund{}, fmt.Errorf("unknown synthetic refund")
 	}
-	return p.result, nil
+	result := p.result
+	if p.paymentIntent != "" {
+		result.PaymentIntentID, result.AmountMinor, result.RequestPublicID = p.paymentIntent, p.amount, p.folio
+	}
+	return result, nil
+}
+
+func (p *isolatedRefundProvider) ListRefundsForPaymentIntent(_ context.Context, paymentIntent string) ([]repository.StripeRefund, error) {
+	p.listCalls++
+	if p.err != nil {
+		return nil, p.err
+	}
+	if p.paymentIntent != paymentIntent {
+		return nil, fmt.Errorf("unknown synthetic payment")
+	}
+	if p.result.ID == "" {
+		return []repository.StripeRefund{}, nil
+	}
+	result := p.result
+	result.PaymentIntentID, result.AmountMinor, result.RequestPublicID = p.paymentIntent, p.amount, p.folio
+	return []repository.StripeRefund{result}, nil
 }
 
 func (p *isolatedRefundProvider) CreateRefund(_ context.Context, paymentIntent string, amount int64, key, folio string) (repository.StripeRefund, error) {
@@ -68,6 +92,7 @@ func (p *isolatedRefundProvider) CreateRefund(_ context.Context, paymentIntent s
 		return repository.StripeRefund{}, fmt.Errorf("idempotency key changed")
 	}
 	p.key = key
+	p.paymentIntent, p.amount, p.folio = paymentIntent, amount, folio
 	if p.err != nil {
 		return repository.StripeRefund{}, p.err
 	}
@@ -112,11 +137,17 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 			t.Error(err)
 		}
 		if externalRefundID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE refund_id=$1`, externalRefundID); err != nil {
+				t.Error(err)
+			}
 			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE id=$1`, externalRefundID); err != nil {
 				t.Error(err)
 			}
 		}
 		if requestID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE request_id=$1`, requestID); err != nil {
+				t.Error(err)
+			}
 			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refunds WHERE request_id=$1`, requestID); err != nil {
 				t.Error(err)
 			}
@@ -133,6 +164,9 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 			}
 		}
 		if rejectedRequestID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM billing.refund_review_cases WHERE request_id=$1`, rejectedRequestID); err != nil {
+				t.Error(err)
+			}
 			for _, q := range []string{
 				`DELETE FROM billing.refund_request_audit WHERE request_id=$1`,
 				`DELETE FROM billing.refund_request_tickets WHERE request_id=$1`,
@@ -303,8 +337,18 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	queue, err = request.ListAdminQueue(adminCtx, 1, 20)
 	if err != nil || len(queue.Exceptions) != 1 || queue.Exceptions[0].ProviderRefundID != externalID ||
-		queue.Exceptions[0].OrderID != order.PublicID || queue.Exceptions[0].AmountMinor != 1 {
+		queue.Exceptions[0].OrderID != order.PublicID || queue.Exceptions[0].AmountMinor != 1 ||
+		queue.Exceptions[0].ReviewOwner != "Equipo administrador" || queue.UnassignedReviewCases < 1 {
 		t.Fatalf("external financial exception was not visible and exact: %+v err=%v", queue, err)
+	}
+	var externalReviewRole, externalReviewStatus string
+	if err := pool.QueryRow(ctx, `SELECT owner_role,status FROM billing.refund_review_cases
+		WHERE refund_id=$1`, externalRefundID).Scan(&externalReviewRole, &externalReviewStatus); err != nil ||
+		externalReviewRole != "admin" || externalReviewStatus != "open" {
+		t.Fatalf("external exception had no durable operations case: role=%s status=%s err=%v", externalReviewRole, externalReviewStatus, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM billing.refund_review_cases WHERE refund_id=$1`, externalRefundID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM billing.refunds WHERE id=$1`, externalRefundID); err != nil {
 		t.Fatal(err)
@@ -499,6 +543,39 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held || refundRows != 0 {
 		t.Fatalf("uncertain result released QR or invented ledger row: hold=%t refunds=%d err=%v", held, refundRows, err)
 	}
+	var reviewStatus string
+	var reviewOwner int64
+	var reviewDue bool
+	if err := pool.QueryRow(ctx, `SELECT status,owner_user_id,due_at>opened_at
+		FROM billing.refund_review_cases WHERE request_id=$1`, requestID).Scan(&reviewStatus, &reviewOwner, &reviewDue); err != nil ||
+		reviewStatus != "open" || reviewOwner != syntheticAdminID || !reviewDue {
+		t.Fatalf("uncertain refund lost assigned, dated review: status=%s owner_match=%t due=%t err=%v", reviewStatus, reviewOwner == syntheticAdminID, reviewDue, err)
+	}
+	if err := request.holdRefundForReview(adminCtx, uuid.MustParse(folio)); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("repeated review action was not idempotent: %v", err)
+	}
+	var reviewCount, openAlerts int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM billing.refund_review_cases WHERE request_id=$1),
+		(SELECT open_cases FROM billing.refund_review_alert_counts)`, requestID).Scan(&reviewCount, &openAlerts); err != nil ||
+		reviewCount != 1 || openAlerts < 1 {
+		t.Fatalf("financial review case duplicated or absent from alert aggregate: cases=%d alerts=%d err=%v", reviewCount, openAlerts, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_review_cases SET due_at=now()-interval '1 minute' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = request.ListAdminQueue(adminCtx, 1, 20)
+	if err != nil || queue.OpenReviewCases < 1 || queue.OverdueReviewCases < 1 {
+		t.Fatalf("overdue financial case was not visible: queue=%+v err=%v", queue, err)
+	}
+	foundReview := false
+	for _, item := range queue.Requests {
+		if item.Folio == folio {
+			foundReview = item.ReviewOwner == "Administrador asignado" && item.ReviewOverdue && item.ReviewDueAt != nil
+		}
+	}
+	if !foundReview {
+		t.Fatalf("assigned overdue case missing from administrator queue: %+v", queue.Requests)
+	}
 	provider.err = nil
 	provider.result = repository.StripeRefund{ID: "re_a5_synthetic_" + folio, Currency: "MXN", Status: "pending"}
 	if err := request.ExecuteProviderRefund(adminCtx, folio); err != nil {
@@ -510,9 +587,23 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held {
 		t.Fatalf("pending refund released QR: hold=%t err=%v", held, err)
 	}
+	if err := request.ResolveLinkedRefund(adminCtx, folio, "Synthetic provider inspection"); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("pending provider refund was treated as final: %v", err)
+	}
+	provider.result.ID = ""
+	if err := request.ResolveLinkedRefund(adminCtx, folio, "Synthetic missing provider result"); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("missing provider refund released selected ticket: %v", err)
+	}
+	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || !held || provider.calls != 2 {
+		t.Fatalf("uncertain provider read retried or released ticket: hold=%t calls=%d err=%v", held, provider.calls, err)
+	}
+	provider.result.ID = "re_a5_synthetic_" + folio
 	provider.result.Status = "succeeded"
-	if err := request.ExecuteProviderRefund(adminCtx, folio); err != nil {
+	if err := request.ResolveLinkedRefund(adminCtx, folio, "Synthetic provider success verified"); err != nil {
 		t.Fatal(err)
+	}
+	if provider.calls != 2 || provider.listCalls != 3 || provider.inspectionCalls.Load() != 2 {
+		t.Fatalf("manual read unexpectedly created another refund: create=%d list=%d retrieve=%d", provider.calls, provider.listCalls, provider.inspectionCalls.Load())
 	}
 	var finalTicket, finalRequest, finalPayment, finalOrder string
 	if err := pool.QueryRow(ctx, `SELECT t.status::text,r.status,p.status,o.status::text FROM ticketing.tickets t
@@ -523,6 +614,9 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if finalTicket != "refunded" || finalRequest != "succeeded" || finalPayment != "refunded" || finalOrder != "refunded" {
 		t.Fatalf("provider success did not reconcile ticket and finance: %s/%s/%s/%s", finalTicket, finalRequest, finalPayment, finalOrder)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM billing.refund_review_cases WHERE request_id=$1`, requestID).Scan(&reviewStatus); err != nil || reviewStatus != "resolved" {
+		t.Fatalf("settled provider result left an open financial case: %s %v", reviewStatus, err)
 	}
 	if held, err := tickets.IsRefundHeld(ctx, issued[0].ID); err != nil || held {
 		t.Fatalf("settled refund left temporary hold: hold=%t err=%v", held, err)

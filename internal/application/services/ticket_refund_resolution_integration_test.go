@@ -47,6 +47,7 @@ func TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration(
 		defer done()
 		for _, q := range []string{
 			`DELETE FROM billing.refund_ticket_allocations WHERE refund_id=$1`,
+			`DELETE FROM billing.refund_review_cases WHERE refund_id=$1`,
 			`DELETE FROM billing.refunds WHERE id=$1`,
 		} {
 			if refundID != 0 {
