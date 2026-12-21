@@ -69,4 +69,7 @@ type StripeRefund struct {
 	Currency        string
 	Status          string
 	Reason          string
+	// ProviderReadVerified is set only after an authenticated read of this exact
+	// refund by the administrative reconciliation path. A webhook never sets it.
+	ProviderReadVerified bool
 }

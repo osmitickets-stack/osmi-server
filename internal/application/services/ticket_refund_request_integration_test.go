@@ -598,6 +598,16 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 		t.Fatalf("uncertain provider read retried or released ticket: hold=%t calls=%d err=%v", held, provider.calls, err)
 	}
 	provider.result.ID = "re_a5_synthetic_" + folio
+	lateFailure := repository.StripeRefund{ID: provider.result.ID, PaymentIntentID: intent,
+		RequestPublicID: folio, AmountMinor: 1000, Currency: "MXN", Status: "failed"}
+	if err := postgres.NewPaymentRepository(pool).ReconcileStripeRefund(ctx, lateFailure); !errors.Is(err, repository.ErrRefundReviewRequired) {
+		t.Fatalf("late failed webhook did not retain financial review: %v", err)
+	}
+	unverifiedSuccess := lateFailure
+	unverifiedSuccess.Status = "succeeded"
+	if err := postgres.NewPaymentRepository(pool).ReconcileStripeRefund(ctx, unverifiedSuccess); err == nil {
+		t.Fatal("unverified webhook overrode a prior provider failure")
+	}
 	provider.result.Status = "succeeded"
 	if err := request.ResolveLinkedRefund(adminCtx, folio, "Synthetic provider success verified"); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,26 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: OSMI refund review alert; no subscription or IAM resource is created.
+Parameters:
+  ExistingAlarmTopicArn:
+    Type: String
+    AllowedPattern: '^arn:aws:sns:us-east-1:[0-9]{12}:osmi-transactional-email-alarms$'
+Resources:
+  RefundReviewOpenAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-refund-review-open
+      AlarmDescription: A refund needs administrator review, or the review monitor stopped publishing.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: RefundReviewOpenCases
+      Dimensions:
+        - Name: Service
+          Value: refund-review
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref ExistingAlarmTopicArn]
+      OKActions: [!Ref ExistingAlarmTopicArn]

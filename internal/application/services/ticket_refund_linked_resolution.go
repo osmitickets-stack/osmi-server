@@ -84,6 +84,7 @@ func (s *TicketRefundRequestService) ResolveLinkedRefund(ctx context.Context, fo
 	if err := s.holdRefundForReview(ctx, requestUUID); !errors.Is(err, repository.ErrRefundReviewRequired) {
 		return err
 	}
+	verified.ProviderReadVerified = true
 	switch verified.Status {
 	case "succeeded":
 		if requestStatus == "review_required" {

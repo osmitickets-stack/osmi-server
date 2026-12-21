@@ -92,7 +92,7 @@ func (r *PaymentRepository) ReconcileStripeRefund(ctx context.Context, input rep
 	} else if oldStatus == "succeeded" && providerStatus != "succeeded" {
 		// An older pending/failed event cannot reverse a settled refund.
 		return tx.Commit(ctx)
-	} else if oldStatus == "failed" && providerStatus == "succeeded" {
+	} else if oldStatus == "failed" && providerStatus == "succeeded" && !input.ProviderReadVerified {
 		return fmt.Errorf("failed provider refund cannot later succeed without review")
 	} else if oldStatus != providerStatus {
 		_, err = tx.Exec(ctx, `UPDATE billing.refunds SET status=$2 WHERE id=$1`, refundID, providerStatus)
