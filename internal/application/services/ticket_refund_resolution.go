@@ -42,7 +42,18 @@ func (s *TicketRefundRequestService) ResolveExternalRefund(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	if _, err := s.adminID(ctx, preflight); err != nil {
+	preflightActorID, err := s.adminID(ctx, preflight)
+	if err != nil {
+		preflight.Rollback(ctx)
+		return ErrTicketRefundUnavailable
+	}
+	var assigned bool
+	if err := preflight.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM billing.refund_review_cases c
+		JOIN billing.refunds r ON r.id=c.refund_id
+		WHERE r.provider_refund_id=$1 AND r.request_id IS NULL
+		AND r.reconciliation_status='review_required' AND c.status='open'
+		AND c.owner_user_id=$2)`, providerRefundID, preflightActorID).Scan(&assigned); err != nil || !assigned {
 		preflight.Rollback(ctx)
 		return ErrTicketRefundUnavailable
 	}
@@ -94,6 +105,12 @@ func (s *TicketRefundRequestService) ResolveExternalRefund(ctx context.Context, 
 		Scan(&refundID, &refundMinor, &refundStatus, &reconciliationStatus, &currency, &requestID); err != nil ||
 		refundMinor != verified.AmountMinor || refundStatus != "succeeded" || reconciliationStatus != "review_required" ||
 		!strings.EqualFold(currency, verified.Currency) || requestID != nil {
+		return ErrTicketRefundUnavailable
+	}
+	var reviewCaseID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM billing.refund_review_cases
+		WHERE refund_id=$1 AND status='open' AND owner_user_id=$2 FOR UPDATE`, refundID, actorID).
+		Scan(&reviewCaseID); err != nil {
 		return ErrTicketRefundUnavailable
 	}
 	var prior int
@@ -154,7 +171,7 @@ func (s *TicketRefundRequestService) ResolveExternalRefund(ctx context.Context, 
 	if _, err := tx.Exec(ctx, `UPDATE billing.refund_review_cases
 		SET status='resolved',resolved_at=now(),resolved_by=$2,
 		resolution_source='admin_verified',resolution_note='Provider success and selected tickets verified'
-		WHERE refund_id=$1 AND status='open'`, refundID, actorID); err != nil {
+		WHERE id=$1 AND status='open' AND owner_user_id=$2`, reviewCaseID, actorID); err != nil {
 		return err
 	}
 	if orderStatus == "completed" {

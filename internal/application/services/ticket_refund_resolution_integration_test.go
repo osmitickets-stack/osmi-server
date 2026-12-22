@@ -41,12 +41,13 @@ func TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration(
 	if len(issued) != 2 {
 		t.Fatal("expected two synthetic tickets")
 	}
-	var adminID, refundID int64
+	var adminID, replacementAdminID, refundID int64
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		for _, q := range []string{
 			`DELETE FROM billing.refund_ticket_allocations WHERE refund_id=$1`,
+			`DELETE FROM billing.refund_review_assignments WHERE case_id IN (SELECT id FROM billing.refund_review_cases WHERE refund_id=$1)`,
 			`DELETE FROM billing.refund_review_cases WHERE refund_id=$1`,
 			`DELETE FROM billing.refunds WHERE id=$1`,
 		} {
@@ -69,6 +70,11 @@ func TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration(
 		}
 		if adminID != 0 {
 			if _, err := pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, adminID); err != nil {
+				t.Error(err)
+			}
+		}
+		if replacementAdminID != 0 {
+			if _, err := pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, replacementAdminID); err != nil {
 				t.Error(err)
 			}
 		}
@@ -106,6 +112,116 @@ func TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration(
 	request.SetExecutionProvider(inspector, postgres.NewPaymentRepository(pool))
 	adminCtx := osmicontext.WithUserID(ctx, adminPublicID)
 	const note = "Provider identity and exact ticket reviewed"
+	if err := request.ClaimExternalRefundReview(ctx, providerRefundID, note); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("anonymous caller claimed external exception: %v", err)
+	}
+	if err := request.ClaimExternalRefundReview(adminCtx, providerRefundID, note); err != nil {
+		t.Fatalf("active administrator could not claim exception: %v", err)
+	}
+	if err := request.ClaimExternalRefundReview(adminCtx, providerRefundID, note); err != nil {
+		t.Fatalf("same administrator could not read its own claim: %v", err)
+	}
+	var replacementPublicID string
+	if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active,is_superuser)
+		VALUES ($1,'synthetic-test-only',true,true) RETURNING id,public_uuid::text`,
+		fmt.Sprintf("a5-external-admin-replacement-%d@example.invalid", time.Now().UnixNano())).
+		Scan(&replacementAdminID, &replacementPublicID); err != nil {
+		t.Fatal(err)
+	}
+	replacementCtx := osmicontext.WithUserID(ctx, replacementPublicID)
+	if err := request.ClaimExternalRefundReview(replacementCtx, providerRefundID, note); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("another administrator stole an active claim: %v", err)
+	}
+	if err := request.ResolveExternalRefund(replacementCtx, providerRefundID, []string{issued[0].PublicID}, note); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("unassigned administrator resolved another owner's case: %v", err)
+	}
+	// A second synthetic case starts unassigned. Two authorized administrators
+	// race to claim it; the row lock must give exactly one individual owner.
+	var raceRefundID int64
+	raceProviderID := fmt.Sprintf("re_a5_claim_race_%d", order.ID)
+	if err := pool.QueryRow(ctx, `INSERT INTO billing.refunds(payment_id,order_id,refund_amount,currency,status,provider_refund_id,reconciliation_status)
+		VALUES ($1,$2,0.01,'MXN','pending',$3,'review_required') RETURNING id`, paymentID, order.ID, raceProviderID).
+		Scan(&raceRefundID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		for _, q := range []string{
+			`DELETE FROM billing.refund_review_assignments WHERE case_id IN (SELECT id FROM billing.refund_review_cases WHERE refund_id=$1)`,
+			`DELETE FROM billing.refund_review_cases WHERE refund_id=$1`,
+			`DELETE FROM billing.refunds WHERE id=$1`,
+		} {
+			if _, err := pool.Exec(cleanup, q, raceRefundID); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	claimStart := make(chan struct{})
+	claimResults := make(chan error, 2)
+	for _, claimant := range []context.Context{adminCtx, replacementCtx} {
+		go func(claimant context.Context) {
+			<-claimStart
+			claimResults <- request.ClaimExternalRefundReview(claimant, raceProviderID, note)
+		}(claimant)
+	}
+	close(claimStart)
+	claimSuccesses := 0
+	for i := 0; i < 2; i++ {
+		claimErr := <-claimResults
+		if claimErr == nil {
+			claimSuccesses++
+		} else if !errors.Is(claimErr, ErrTicketRefundUnavailable) {
+			t.Fatalf("concurrent claim returned unexpected error: %v", claimErr)
+		}
+	}
+	var raceAuditCount, raceOwnerCount int
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM billing.refund_review_assignments a JOIN billing.refund_review_cases c ON c.id=a.case_id WHERE c.refund_id=$1),
+		(SELECT count(*) FROM billing.refund_review_cases WHERE refund_id=$1 AND owner_user_id IN ($2,$3))`,
+		raceRefundID, adminID, replacementAdminID).Scan(&raceAuditCount, &raceOwnerCount); err != nil ||
+		claimSuccesses != 1 || raceAuditCount != 1 || raceOwnerCount != 1 {
+		t.Fatalf("concurrent claim was not unique: successes=%d audit=%d owner=%d err=%v", claimSuccesses, raceAuditCount, raceOwnerCount, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE auth.users SET is_superuser=false WHERE id=$1`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.ClaimExternalRefundReview(adminCtx, providerRefundID, note); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("administrator without financial role retained claim privilege: %v", err)
+	}
+	var unassignedAfterRevocation int
+	if err := pool.QueryRow(ctx, `SELECT unassigned_cases FROM billing.refund_review_alert_counts`).Scan(&unassignedAfterRevocation); err != nil || unassignedAfterRevocation < 1 {
+		t.Fatalf("revoked owner was not visible to the review alert: count=%d err=%v", unassignedAfterRevocation, err)
+	}
+	if err := request.ClaimExternalRefundReview(replacementCtx, providerRefundID, "Former owner's financial role was revoked"); err != nil {
+		t.Fatalf("active administrator could not take over revoked case: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE auth.users SET is_active=false WHERE id=$1`, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.ClaimExternalRefundReview(adminCtx, providerRefundID, note); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatalf("inactive administrator retained claim privilege: %v", err)
+	}
+	adminCtx = replacementCtx
+	queue, err := request.ListAdminQueue(adminCtx, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignedVisible := false
+	for _, item := range queue.Exceptions {
+		if item.ProviderRefundID == providerRefundID && item.ReviewOwner == "Administrador "+replacementPublicID {
+			assignedVisible = true
+		}
+	}
+	if !assignedVisible {
+		t.Fatal("individual owner was not visible to the private administrative queue")
+	}
+	var assignmentCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM billing.refund_review_assignments a
+		JOIN billing.refund_review_cases c ON c.id=a.case_id WHERE c.refund_id=$1`, refundID).
+		Scan(&assignmentCount); err != nil || assignmentCount != 2 {
+		t.Fatalf("individual assignment audit missing or duplicated: count=%d err=%v", assignmentCount, err)
+	}
 	if err := request.ResolveExternalRefund(ctx, providerRefundID, []string{issued[0].PublicID}, note); !errors.Is(err, ErrTicketRefundUnavailable) || inspector.inspectionCalls.Load() != 0 {
 		t.Fatalf("anonymous resolution reached provider: %v calls=%d", err, inspector.inspectionCalls.Load())
 	}
@@ -160,7 +276,8 @@ func TestResolveExternalRefundRequiresProviderSuccessAndExactTicketsIntegration(
 	var allocationCount int
 	if err := pool.QueryRow(ctx, `SELECT t.status::text,r.reconciliation_status,
 		(SELECT count(*) FROM billing.refund_ticket_allocations a WHERE a.refund_id=r.id AND a.ticket_id=t.id AND a.reviewed_by=$2)
-		FROM ticketing.tickets t JOIN billing.refunds r ON r.order_id=t.order_id WHERE t.id=$1`, issued[0].ID, adminID).
+		FROM ticketing.tickets t JOIN billing.refunds r ON r.order_id=t.order_id
+		WHERE t.id=$1 AND r.provider_refund_id=$3`, issued[0].ID, replacementAdminID, providerRefundID).
 		Scan(&ticketStatus, &reconciliationStatus, &allocationCount); err != nil {
 		t.Fatal(err)
 	}

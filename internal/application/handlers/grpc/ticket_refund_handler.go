@@ -200,6 +200,16 @@ func (h *Handler) ResolveExternalTicketRefund(ctx context.Context, req *osmi.Res
 	return &osmi.Empty{}, nil
 }
 
+func (h *Handler) ClaimExternalTicketRefundReview(ctx context.Context, req *osmi.ClaimExternalTicketRefundReviewRequest) (*osmi.Empty, error) {
+	if h.refundHandler == nil || h.refundHandler.service == nil {
+		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")
+	}
+	if err := h.refundHandler.service.ClaimExternalRefundReview(ctx, req.GetProviderRefundId(), req.GetReason()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, "refund review assignment is unavailable")
+	}
+	return &osmi.Empty{}, nil
+}
+
 func (h *Handler) ResolveLinkedTicketRefund(ctx context.Context, req *osmi.ResolveLinkedTicketRefundRequest) (*osmi.TicketRefundResponse, error) {
 	if h.refundHandler == nil || h.refundHandler.service == nil {
 		return nil, status.Error(codes.Unavailable, "ticket refunds are unavailable")

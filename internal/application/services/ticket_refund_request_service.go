@@ -230,10 +230,13 @@ func (s *TicketRefundRequestService) ListAdminQueue(ctx context.Context, page, p
 	}
 	rows, err = tx.Query(ctx, `SELECT r.provider_refund_id,o.public_uuid::text,r.status,
 		round(r.refund_amount*100)::bigint,r.currency::text,r.created_at,
-		CASE WHEN c.owner_user_id IS NULL THEN 'Equipo administrador' ELSE 'Administrador asignado' END,
+		CASE WHEN c.owner_user_id IS NULL THEN 'Equipo administrador'
+		WHEN NOT coalesce(u.is_active AND u.is_superuser,false) THEN 'Reasignación requerida'
+		ELSE coalesce(nullif(u.full_name,''),'Administrador '||u.public_uuid::text) END,
 		c.due_at,COALESCE(c.due_at<now(),false)
 		FROM billing.refunds r JOIN billing.orders o ON o.id=r.order_id
 		LEFT JOIN billing.refund_review_cases c ON c.refund_id=r.id AND c.status='open'
+		LEFT JOIN auth.users u ON u.id=c.owner_user_id
 		WHERE r.reconciliation_status='review_required' AND r.request_id IS NULL
 		AND r.provider_refund_id IS NOT NULL
 		ORDER BY r.created_at,r.id LIMIT $1 OFFSET $2`, pageSize+1, (page-1)*pageSize)
