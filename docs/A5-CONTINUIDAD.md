@@ -1,5 +1,13 @@
 # OSMI Tickets — continuidad de A5.1
 
+**CI siguiente de Server #15:** formato, módulos y vet superaron sus gates;
+`go test ./... -race` falló en `TestValidateEventReadOnly` porque el repositorio
+simulado de la prueba no implementaba la nueva consulta read-only
+`IsRefundHeld`. Se actualizó solo el fixture para exigir el ID del boleto y
+devolver `false` sin escribir. `go test ./internal/application/services
+-run '^TestValidateEventReadOnly$' -count=1` y el paquete completo de servicios
+pasaron localmente con `GOWORK=off`. CI final debe revalidarse tras el push.
+
 **CI del PR borrador Server #15:** el primer run falló en `Check formatting`
 antes de ejecutar tests: el gate global incluía 197 archivos Go heredados sin
 formato fuera del diff A5 y seis archivos cambiados. Se aplicó `gofmt` a los
