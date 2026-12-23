@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	userdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/user"
 	"github.com/osmitickets-stack/osmi-server/internal/api/helpers"
@@ -69,39 +68,32 @@ func (h *UserHandler) CreateUser(ctx context.Context, req *osmi.CreateUserReques
 		return nil, status.Error(codes.InvalidArgument, "password must be at least 6 characters")
 	}
 
-	createReq := &userdto.CreateUserRequest{
-		// Names are not unique; a generated internal username avoids rejecting
-		// two customers who happen to have the same display name.
-		Username:  "buyer-" + uuid.NewString(),
-		FirstName: req.Name,
-		Email:     req.Email,
-		Password:  req.Password,
-		// Public registration cannot assign staff or administrator privileges.
-		Role: "customer",
+	if h.userService == nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
 	}
+	if err := h.userService.StartCustomerRegistration(ctx, req.Name, req.Email, req.Password); err != nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
+	}
+	// No user ID, role or existence result is returned before mailbox proof.
+	return &osmi.UserResponse{Status: "verification_required"}, nil
+}
 
-	user, err := h.userService.Register(ctx, createReq)
+func (h *UserHandler) ConfirmCustomerRegistration(ctx context.Context, req *osmi.ConfirmCustomerRegistrationRequest) (*osmi.UserResponse, error) {
+	if h.userService == nil || req == nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
+	}
+	user, err := h.userService.CompleteCustomerRegistration(ctx, req.GetEmail(), req.GetCode())
+	if errors.Is(err, repository.ErrRegistrationChallengeInvalid) {
+		return nil, status.Error(codes.FailedPrecondition, "code unavailable or expired")
+	}
 	if err != nil {
-		if errors.Is(err, repository.ErrUserEmailExists) || errors.Is(err, repository.ErrCustomerEmailExists) {
-			return nil, status.Error(codes.AlreadyExists, "account already exists")
-		}
-		return nil, status.Error(codes.Internal, "could not create account")
+		return nil, status.Error(codes.Internal, "registration unavailable")
 	}
-
-	roleName := "customer"
-	if user.IsSuperuser {
-		roleName = "admin"
-	} else if user.IsStaff {
-		roleName = "staff"
+	if user == nil {
+		return &osmi.UserResponse{Status: "already_registered"}, nil
 	}
-	return &osmi.UserResponse{
-		UserId:    user.PublicID,
-		Status:    "active",
-		Name:      user.GetDisplayName(),
-		Email:     user.Email,
-		Role:      roleName,
-		CreatedAt: timestamppb.New(user.CreatedAt),
-	}, nil
+	return &osmi.UserResponse{UserId: user.PublicID, Status: "active", Name: user.GetDisplayName(),
+		Email: user.Email, Role: "customer", CreatedAt: timestamppb.New(user.CreatedAt)}, nil
 }
 
 // GetUser obtiene un usuario por ID

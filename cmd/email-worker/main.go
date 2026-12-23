@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	region          = "us-east-1"
-	queueWait       = 20
-	queueVisibility = 90
-	receiveBeat     = "/tmp/osmi-email-receive.heartbeat"
-	dispatchBeat    = "/tmp/osmi-email-dispatch.heartbeat"
+	region           = "us-east-1"
+	queueWait        = 20
+	queueVisibility  = 90
+	receiveBeat      = "/tmp/osmi-email-receive.heartbeat"
+	dispatchBeat     = "/tmp/osmi-email-dispatch.heartbeat"
+	registrationBeat = "/tmp/osmi-email-registration.heartbeat"
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--health" {
-		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) {
+		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) && heartbeatFresh(registrationBeat) {
 			return
 		}
 		os.Exit(1)
@@ -68,6 +69,7 @@ func main() {
 	}
 	dispatcher := email.NewTicketEmailDispatcher(database.Pool, sender)
 	go dispatchLoop(ctx, outbox, dispatcher)
+	go registrationChallengeLoop(ctx, email.NewRegistrationChallengeDispatcher(database.Pool, sender))
 	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
 		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),
 			email.NewRefundNoticeDispatcher(database.Pool, sender))
@@ -82,6 +84,34 @@ func main() {
 	}
 }
 
+func registrationChallengeLoop(ctx context.Context, dispatcher *email.RegistrationChallengeDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		healthy := true
+		if err := dispatcher.HoldExpiredLeases(runCtx); err != nil {
+			log.Printf("registration challenge lease maintenance failed: %T", err)
+			healthy = false
+		}
+		for i := 0; i < 10; i++ {
+			processed, err := dispatcher.ProcessOne(runCtx)
+			if err != nil {
+				log.Printf("registration challenge dispatch failed: %T", err)
+				healthy = false
+			}
+			if !processed {
+				break
+			}
+		}
+		if healthy {
+			writeHeartbeat(registrationBeat)
+		}
+		cancel()
+		<-ticker.C
+	}
+}
+
 func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dispatcher *email.RefundNoticeDispatcher) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -93,7 +123,7 @@ func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dis
 		for i := 0; i < 10; i++ {
 			processed, err := dispatcher.ProcessOne(runCtx)
 			if err != nil {
-				log.Printf("refund notice dispatch: %v", err)
+				log.Printf("refund notice dispatch failed: %T", err)
 			}
 			if !processed {
 				break
@@ -133,7 +163,7 @@ func dispatchLoop(ctx context.Context, outbox *email.TicketEmailOutbox, dispatch
 		for i := 0; i < 10; i++ {
 			processed, err := dispatcher.ProcessOne(runCtx)
 			if err != nil {
-				log.Printf("ticket email dispatch: %v", err)
+				log.Printf("ticket email dispatch failed: %T", err)
 			}
 			if !processed {
 				break

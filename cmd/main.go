@@ -34,12 +34,12 @@ func main() {
 	cfg := config.Load()
 	grpcServer, err := apigrpc.NewSecureServer(cfg)
 	if err != nil {
-		log.Fatalf("gRPC security configuration: %v", err)
+		log.Fatalf("gRPC security configuration: %T", err)
 	}
 	defer grpcServer.Stop()
 
 	if err := database.Init(); err != nil {
-		log.Fatalf("❌ Failed to initialize database pool: %v", err)
+		log.Fatalf("❌ Failed to initialize database pool: %T", err)
 	}
 	defer database.Close()
 
@@ -78,7 +78,7 @@ func main() {
 		[]byte(cfg.TicketQR.SigningKey),
 	)
 	if err != nil {
-		log.Fatalf("❌ invalid ticket QR configuration: %v", err)
+		log.Fatalf("❌ invalid ticket QR configuration: %T", err)
 	}
 
 	// ================================================
@@ -88,7 +88,7 @@ func main() {
 	// Crear cliente Redis
 	redisClient, err := cache.NewRedisClient(cfg.Redis.URL, cfg.Redis.Password, cfg.Redis.DB)
 	if err != nil {
-		log.Printf("⚠️ Redis not available: %v", err)
+		log.Printf("⚠️ Redis not available: %T", err)
 	} else {
 		log.Println("✅ Redis connected")
 	}
@@ -244,12 +244,12 @@ func startServer(handler *handlersgrpc.Handler, port string, server *grpc.Server
 
 	lis, err := net.Listen("tcp", address)
 	if err != nil {
-		log.Fatalf("❌ Error escuchando: %v", err)
+		log.Fatalf("❌ Error escuchando: %T", err)
 	}
 
 	log.Printf("🚀gRPC server en %s", address)
 
 	if err := server.Serve(lis); err != nil {
-		log.Fatalf("❌ Error sirviendo: %v", err)
+		log.Fatalf("❌ Error sirviendo: %T", err)
 	}
 }

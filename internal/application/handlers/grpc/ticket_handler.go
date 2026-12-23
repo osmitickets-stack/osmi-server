@@ -501,7 +501,7 @@ func (h *TicketHandler) ValidateTicketCredential(
 		):
 			return nil, status.Error(
 				codes.InvalidArgument,
-				err.Error(),
+				"credential is required",
 			)
 
 		case errors.Is(

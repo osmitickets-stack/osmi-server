@@ -20,14 +20,22 @@ func (s *SESClient) SendRefundNotice(recipient, subject, body string, attemptID 
 	return s.sendRefundSimple(recipient, subject, body, attemptID)
 }
 
-// The challenge is generated and stored as a hash by the Server. It is sent
-// once, never retried blindly after a network error, and carries no folio/QR.
+// The refund challenge is generated and stored as a hash before sending. It is
+// sent once, never retried blindly after a network error, and carries no QR.
 func (s *SESClient) SendRefundGuestChallenge(recipient, code string, attemptID uuid.UUID) (string, error) {
 	if len(code) != 43 {
 		return "", sendFailure(SendDefinitive, "challenge_content_invalid")
 	}
 	return s.sendRefundSimple(recipient, "OSMI: acceso temporal a tu devolución",
 		fmt.Sprintf("Tu código de acceso temporal es: %s\nExpira en 15 minutos. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
+}
+
+func (s *SESClient) SendCustomerRegistrationChallenge(recipient, code string, attemptID uuid.UUID) (string, error) {
+	if len(code) != 43 {
+		return "", sendFailure(SendDefinitive, "challenge_content_invalid")
+	}
+	return s.sendRefundSimple(recipient, "OSMI: confirma tu correo",
+		fmt.Sprintf("Tu código para confirmar el registro es: %s\nExpira en 15 minutos. Si no solicitaste el registro, ignora este mensaje. Si ya tienes cuenta, puedes iniciar sesión normalmente.", code), attemptID)
 }
 
 func (s *SESClient) sendRefundSimple(recipient, subject, body string, attemptID uuid.UUID) (string, error) {

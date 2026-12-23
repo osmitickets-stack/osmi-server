@@ -37,7 +37,7 @@ func main() {
 		log.Fatal("reservation worker requires STRIPE_SECRET_KEY")
 	}
 	if err := database.Init(); err != nil {
-		log.Fatalf("failed to initialize database connection: %v", err)
+		log.Fatalf("failed to initialize database connection: %T", err)
 	}
 	defer database.Close()
 	provider := payment.NewStripeClient(stripeKey)
@@ -47,12 +47,12 @@ func main() {
 		defer cancel()
 		canceled, err := reconcileExpiredIntents(ctx, database.Pool, provider)
 		if err != nil {
-			log.Printf("reservation reconciliation failed: %v", err)
+			log.Printf("reservation reconciliation failed: %T", err)
 			return
 		}
 		released, err := postgres.NewTicketTypeRepository(database.Pool).ReleaseExpiredReservations(ctx)
 		if err != nil {
-			log.Printf("reservation expiry failed: %v", err)
+			log.Printf("reservation expiry failed: %T", err)
 			return
 		}
 		log.Printf("reservation maintenance completed: canceled_intents=%d released_tickets=%d", canceled, released)

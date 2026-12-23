@@ -165,6 +165,10 @@ func (h *Handler) CreateUser(ctx context.Context, req *osmi.CreateUserRequest) (
 	return h.userHandler.CreateUser(ctx, req)
 }
 
+func (h *Handler) ConfirmCustomerRegistration(ctx context.Context, req *osmi.ConfirmCustomerRegistrationRequest) (*osmi.UserResponse, error) {
+	return h.userHandler.ConfirmCustomerRegistration(ctx, req)
+}
+
 func (h *Handler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*osmi.UserResponse, error) {
 	return h.userHandler.GetUser(ctx, req)
 }

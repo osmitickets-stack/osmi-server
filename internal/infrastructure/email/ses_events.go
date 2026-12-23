@@ -174,6 +174,13 @@ func (o *TicketEmailOutbox) recordSESEvent(ctx context.Context, event *SESEvent,
 		WHERE a.id=$1 FOR UPDATE OF a
 	`, event.AttemptID.String()).Scan(&jobID, &previousStatus, &previousMessageID, &orderRecipient)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if audit == nil {
+			_ = tx.Rollback(ctx)
+			registrationErr := o.recordRegistrationSESEvent(ctx, event, newStatus)
+			if !errors.Is(registrationErr, ErrUntrackedSESEvent) {
+				return registrationErr
+			}
+		}
 		if audit == nil && os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
 			_ = tx.Rollback(ctx)
 			return o.recordRefundNoticeEvent(ctx, event)
