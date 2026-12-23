@@ -1,5 +1,12 @@
 # A5.1 closure matrix — local WIP (2026-12-14)
 
+**A5.1.25 checkpoint:** el contrato protobuf ahora está fijado por SHA en
+Server y Gateway y ambos compilaron con `GOWORK=off`. Monitor de registro y
+octava alarma preparados y validados solamente en aislamiento. Ver
+[`a5-1-release-gates.md`](a5-1-release-gates.md) para el orden de integración,
+backups, verificaciones y reversión. .25 sigue PARCIAL hasta PR/CI, artefactos
+inmutables y gates productivos autorizados; los otros 24 conservan PASS local.
+
 **Estado vigente: 24 PASS local / 1 Partial (A5.1.25).** A5.1.22 conserva su PASS anterior. A5.1.23 cerró localmente con registro pendiente y verificación de buzón; Server no obtiene credenciales SES y solo Email Worker envía códigos. Migraciones 27/28 aplicadas exclusivamente a `osmidb_test` (versión 28 limpia), pruebas sintéticas de Worker/SES/DB, HTTP→Gateway→mTLS→Server→DB, Edge, TypeScript, límites de registro y saneamiento de logs PASS. La tabla contiene una fila vigente por control; las notas fechadas posteriores son historial. La frontera Nginx productiva, monitor/alarma de casos de reembolso y retos de registro, CI, imágenes y backups son puertas de A5.1.25; no se han comprobado ni instalado en producción. Nada se fusionó ni desplegó; reembolsos y tarifas siguen apagados.
 
 **A5.1.22 latest gate:** 22 PASS local / 3 Partial (.22/.23/.25). The opt-in HTTP→Gateway→mTLS→Server→DB regression now passed with migration 24, fake Stripe/SES and a synthetic guest challenge after checkout-proof expiry; wrong/used codes and foreign mailbox did not expose the refund. The first unpaced run hit the real 10 rps Gateway limiter (429); pacing only the test client yielded a full PASS (95.272 s). A verified provider GET can settle a late success after an earlier failed webhook, while the webhook alone cannot. An independent refund-review monitor and single CloudWatch alarm template are prepared locally; two offline monitor tests passed, but CloudFormation and SNS routing are **not deployed or validated in AWS**. Remaining local .22 gate: HTTP authorization and outcome regression for linked admin resolution, plus individual assignment of external exceptions. Production alarm verification belongs to .25 after independent authorization.

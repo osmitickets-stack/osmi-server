@@ -297,6 +297,26 @@ Resources:
       AlarmActions: [!Ref AlarmTopic]
       OKActions: [!Ref AlarmTopic]
 
+  EmailRegistrationAttentionAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-email-registration-attention
+      AlarmDescription: At least one buyer registration code needs delivery review.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: RegistrationChallengesNeedingAttention
+      Dimensions:
+        - Name: Service
+          Value: email-worker
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
 Outputs:
   QueueURL:
     Value: !Ref FeedbackQueue
