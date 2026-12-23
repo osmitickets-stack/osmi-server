@@ -17,12 +17,12 @@ import (
 )
 
 type UserService struct {
-	userRepo           repository.UserRepository
-	registrationRepo   repository.CustomerRegistrationRepository
-	sessionRepo        repository.SessionRepository
-	hasher             *security.PasswordHasher
-	jwtService         *security.JWTService
-	redisClient        *cache.RedisClient
+	userRepo         repository.UserRepository
+	registrationRepo repository.CustomerRegistrationRepository
+	sessionRepo      repository.SessionRepository
+	hasher           *security.PasswordHasher
+	jwtService       *security.JWTService
+	redisClient      *cache.RedisClient
 }
 
 func NewUserService(

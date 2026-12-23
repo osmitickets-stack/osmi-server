@@ -1,5 +1,15 @@
 # OSMI Tickets — continuidad de A5.1
 
+**CI del PR borrador Server #15:** el primer run falló en `Check formatting`
+antes de ejecutar tests: el gate global incluía 197 archivos Go heredados sin
+formato fuera del diff A5 y seis archivos cambiados. Se aplicó `gofmt` a los
+seis archivos A5, y el workflow se acotó a archivos Go cambiados contra la
+base del PR (con historial de Git disponible). `git diff --check` y el conteo
+de archivos A5 sin gofmt pasan localmente. El nuevo run CI debe comprobarse
+tras subir este commit; no atribuirle PASS hasta ver su resultado. Los PR
+borrador coordinados son protobuf #2, DB #4, Server #15, Gateway #5 y Front
+#5. Ninguno se fusionó ni desplegó.
+
 **A5.1.25 en curso:** 24 PASS local / 1 PARCIAL. Server y Gateway dejaron de
 depender del `go.work` local al fijar protobuf `f9802713714b`; compilación
 standalone PASS. El monitor A2/A3 incorpora un agregado no personal de retos
