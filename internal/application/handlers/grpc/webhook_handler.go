@@ -30,7 +30,7 @@ func (h *WebhookHandler) HandleWebhook(ctx context.Context, req *osmi.WebhookReq
 
 	err := h.paymentService.HandleWebhook(ctx, []byte(req.Payload), req.SignatureHeader)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "webhook rejected")
 	}
 
 	return &osmi.Empty{}, nil

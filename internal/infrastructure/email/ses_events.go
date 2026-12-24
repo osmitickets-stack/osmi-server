@@ -173,6 +173,18 @@ func (o *TicketEmailOutbox) recordSESEvent(ctx context.Context, event *SESEvent,
 		WHERE a.id=$1 FOR UPDATE OF a
 	`, event.AttemptID.String()).Scan(&jobID, &previousStatus, &previousMessageID, &orderRecipient)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if audit == nil {
+			_ = tx.Rollback(ctx)
+			registrationErr := o.recordRegistrationSESEvent(ctx, event, newStatus)
+			if !errors.Is(registrationErr, ErrUntrackedSESEvent) {
+				return registrationErr
+			}
+		}
+		// The dispatch flag stops new mail. Feedback for an already dispatched
+		// refund email still has to be recorded after the flag is switched off.
+		if audit == nil {
+			return o.recordRefundNoticeEvent(ctx, event)
+		}
 		return ErrUntrackedSESEvent
 	}
 	if err != nil {

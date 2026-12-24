@@ -2,6 +2,11 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -54,6 +59,21 @@ func (s *OrderService) CreateOrder(
 	if req == nil || strings.TrimSpace(req.CustomerEmail) == "" {
 		return nil, nil, fmt.Errorf("customer email is required")
 	}
+	attemptID, err := uuid.Parse(req.CheckoutAttemptID)
+	proofBytes, proofErr := base64.RawURLEncoding.DecodeString(req.CheckoutProof)
+	if err != nil || attemptID.Version() != 4 || proofErr != nil || len(proofBytes) != 32 || len(req.CheckoutProof) != 43 {
+		return nil, nil, fmt.Errorf("valid checkout attempt and proof are required")
+	}
+	attemptKey := attemptID.String()
+	var recoveryHash string
+	if req.CheckoutRecoveryKey != "" {
+		recoveryBytes, recoveryErr := base64.RawURLEncoding.DecodeString(req.CheckoutRecoveryKey)
+		if recoveryErr != nil || len(recoveryBytes) != 32 || len(req.CheckoutRecoveryKey) != 43 {
+			return nil, nil, fmt.Errorf("valid checkout recovery key is required")
+		}
+		sum := sha256.Sum256([]byte(req.CheckoutRecoveryKey))
+		recoveryHash = hex.EncodeToString(sum[:])
+	}
 	tx, err := s.ticketRepo.BeginTx(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf(
@@ -87,7 +107,7 @@ func (s *OrderService) CreateOrder(
 		customerID = &id
 	}
 
-	var totalAmount float64
+	var totalMinor int64
 	var tickets []*entities.Ticket
 	var orderItems []*entities.OrderItem
 
@@ -97,7 +117,91 @@ func (s *OrderService) CreateOrder(
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].TicketTypeID < items[j].TicketTypeID
 	})
-	for _, item := range items {
+	customerName := strings.TrimSpace(req.CustomerName)
+	if customerName == "" {
+		customerName = accountName
+	}
+	if customerName == "" {
+		customerName = "Cliente OSMI"
+	}
+	identity, err := json.Marshal(struct {
+		Email      string                            `json:"email"`
+		Name       string                            `json:"name"`
+		CustomerID *int64                            `json:"customer_id"`
+		Items      []orderdto.CreateOrderItemRequest `json:"items"`
+	}{strings.ToLower(strings.TrimSpace(req.CustomerEmail)), customerName, customerID, items})
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode checkout identity: %w", err)
+	}
+	requestHash := sha256.Sum256(identity)
+	proofHash := sha256.Sum256([]byte(req.CheckoutProof))
+	// The transaction lock serializes retries before any inventory reservation.
+	// The database unique index is the durable second line of defense.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, attemptKey); err != nil {
+		return nil, nil, fmt.Errorf("lock checkout attempt: %w", err)
+	}
+	var existing entities.Order
+	err = tx.QueryRow(ctx, `SELECT id,public_uuid::text,status,payment_status,customer_id,
+		customer_email::text,total_amount,currency,created_at,metadata
+		FROM billing.orders WHERE metadata->>'checkout_attempt_id'=$1 FOR UPDATE`, attemptKey).Scan(
+		&existing.ID, &existing.PublicID, &existing.Status, &existing.PaymentStatus,
+		&existing.CustomerID, &existing.CustomerEmail, &existing.TotalAmount,
+		&existing.Currency, &existing.CreatedAt, &existing.Metadata,
+	)
+	if err != nil && err != pgx.ErrNoRows {
+		return nil, nil, fmt.Errorf("load checkout attempt: %w", err)
+	}
+	if err == nil {
+		storedProof, _ := existing.Metadata["checkout_proof_sha256"].(string)
+		storedRequest, _ := existing.Metadata["checkout_request_sha256"].(string)
+		storedRecovery, _ := existing.Metadata["checkout_recovery_sha256"].(string)
+		expectedProof, decodeErr := hex.DecodeString(storedProof)
+		if decodeErr != nil || subtle.ConstantTimeCompare(expectedProof, proofHash[:]) != 1 ||
+			storedRequest != hex.EncodeToString(requestHash[:]) || storedRecovery != recoveryHash || existing.Status != "pending" ||
+			existing.PaymentStatus != "pending" {
+			return nil, nil, fmt.Errorf("checkout attempt is unavailable")
+		}
+		var expectedTickets, totalTickets, liveTickets int
+		if err := tx.QueryRow(ctx, `SELECT
+			(SELECT COALESCE(sum(quantity),0) FROM billing.order_items WHERE order_id=$1),
+			count(*), count(*) FILTER (WHERE status='reserved' AND reservation_expires_at > NOW())
+			FROM ticketing.tickets WHERE order_id=$1`, existing.ID).Scan(
+			&expectedTickets, &totalTickets, &liveTickets,
+		); err != nil {
+			return nil, nil, fmt.Errorf("check checkout reservation: %w", err)
+		}
+		if expectedTickets == 0 || totalTickets != expectedTickets || liveTickets != expectedTickets {
+			return nil, nil, fmt.Errorf("checkout reservation is unavailable")
+		}
+		rows, err := tx.Query(ctx, `SELECT public_uuid::text,status,final_price
+			FROM ticketing.tickets WHERE order_id=$1 AND status='reserved'
+			AND reservation_expires_at > NOW() ORDER BY id`, existing.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load checkout reservation: %w", err)
+		}
+		var existingTickets []*entities.Ticket
+		for rows.Next() {
+			var ticket entities.Ticket
+			if err := rows.Scan(&ticket.PublicID, &ticket.Status, &ticket.FinalPrice); err != nil {
+				rows.Close()
+				return nil, nil, fmt.Errorf("read checkout reservation: %w", err)
+			}
+			existingTickets = append(existingTickets, &ticket)
+		}
+		rows.Close()
+		if rows.Err() != nil || len(existingTickets) != expectedTickets {
+			return nil, nil, fmt.Errorf("checkout reservation is unavailable")
+		}
+		existing.CheckoutProof = req.CheckoutProof
+		if err := tx.Commit(ctx); err != nil {
+			return nil, nil, fmt.Errorf("commit checkout replay: %w", err)
+		}
+		return &existing, existingTickets, nil
+	}
+	for i, item := range items {
+		if i > 0 && item.TicketTypeID == items[i-1].TicketTypeID {
+			return nil, nil, fmt.Errorf("duplicate ticket type in order")
+		}
 		ticketType, err := s.ticketTypeRepo.FindByPublicID(
 			ctx,
 			item.TicketTypeID,
@@ -122,8 +226,32 @@ func (s *OrderService) CreateOrder(
 			)
 		}
 
-		unitPrice := ticketType.BasePrice
-		itemTotal := unitPrice * float64(item.Quantity)
+		// The public lookup happened before the inventory lock. Read the
+		// financial fields while holding that lock so an organizer's concurrent
+		// price edit cannot produce a charge based on stale ticket data.
+		var taxRate float64
+		var unitMinor int64
+		var currency string
+		var eventID int64
+		if err := tx.QueryRow(ctx, `
+			SELECT round(base_price*100)::bigint, currency, tax_rate, event_id
+			FROM ticketing.ticket_types WHERE id=$1
+		`, ticketType.ID).Scan(&unitMinor, &currency, &taxRate, &eventID); err != nil {
+			return nil, nil, fmt.Errorf("load locked ticket price: %w", err)
+		}
+		if !strings.EqualFold(currency, "MXN") {
+			return nil, nil, fmt.Errorf("ticket currency is unavailable for MXN checkout")
+		}
+		if unitMinor < 0 || item.Quantity <= 0 || unitMinor > (1<<62)/int64(item.Quantity) {
+			return nil, nil, fmt.Errorf("ticket amount is unavailable")
+		}
+		unitPrice := float64(unitMinor) / 100 // legacy DTO; database cents are authoritative
+		itemMinor := unitMinor * int64(item.Quantity)
+		itemTotal := float64(itemMinor) / 100
+		if itemMinor > (1<<63-1)-totalMinor {
+			return nil, nil, fmt.Errorf("order amount is unavailable")
+		}
+		totalMinor += itemMinor
 
 		orderItems = append(
 			orderItems,
@@ -153,20 +281,20 @@ func (s *OrderService) CreateOrder(
 			ticket := &entities.Ticket{
 				PublicID:     ticketPublicID,
 				TicketTypeID: ticketType.ID,
-				EventID:      ticketType.EventID,
+				EventID:      eventID,
 				CustomerID:   customerID,
 				Code: fmt.Sprintf(
 					"ORD-%d-%d-%s",
-					ticketType.EventID,
+					eventID,
 					ticketType.ID,
 					uuid.New().String()[:8],
 				),
 				SecretHash:           uuid.New().String(),
 				QRCodeData:           &qrCredential,
 				Status:               "reserved",
-				FinalPrice:           ticketType.BasePrice,
-				Currency:             ticketType.Currency,
-				TaxAmount:            ticketType.BasePrice * ticketType.TaxRate,
+				FinalPrice:           unitPrice,
+				Currency:             currency,
+				TaxAmount:            unitPrice * taxRate,
 				ReservedAt:           &now,
 				ReservationExpiresAt: timePtr(now.Add(15 * time.Minute)),
 				CreatedAt:            now,
@@ -190,21 +318,20 @@ func (s *OrderService) CreateOrder(
 				ticket,
 			)
 
-			totalAmount += ticket.FinalPrice
 		}
 	}
+	totalAmount := float64(totalMinor) / 100
 
 	paymentMethodStr := ""
 
-	customerName := strings.TrimSpace(req.CustomerName)
-	if customerName == "" {
-		customerName = accountName
-	}
-	if customerName == "" {
-		customerName = "Cliente OSMI"
-	}
-
 	order := &entities.Order{
+		CheckoutProof: req.CheckoutProof,
+		Metadata: map[string]interface{}{
+			"checkout_attempt_id":       attemptKey,
+			"checkout_request_sha256":   hex.EncodeToString(requestHash[:]),
+			"checkout_proof_sha256":     hex.EncodeToString(proofHash[:]),
+			"checkout_proof_expires_at": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+		},
 		CustomerID:       customerID,
 		CustomerEmail:    req.CustomerEmail,
 		CustomerName:     &customerName,
@@ -219,6 +346,9 @@ func (s *OrderService) CreateOrder(
 		PaymentMethod:    &paymentMethodStr,
 		CreatedAt:        time.Now(),
 		UpdatedAt:        time.Now(),
+	}
+	if recoveryHash != "" {
+		order.Metadata["checkout_recovery_sha256"] = recoveryHash
 	}
 
 	err = s.orderRepo.CreateTx(
@@ -262,6 +392,28 @@ func (s *OrderService) CreateOrder(
 				err,
 			)
 		}
+		// Freeze the amount actually persisted for this ticket. Current
+		// checkout has no extra fees or discounts; future pricing versions
+		// must allocate them before enabling a new policy.
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.ticket_price_snapshots
+			(ticket_id,order_id,currency,face_minor,paid_minor,policy_version,
+			 event_ends_at_at_sale,event_timezone_at_sale)
+			SELECT t.id,t.order_id,t.currency,round(t.final_price*100)::bigint,
+				round(t.final_price*100)::bigint,'checkout-zero-fees-v1',e.ends_at,e.timezone
+			FROM ticketing.tickets t JOIN ticketing.events e ON e.id=t.event_id
+			WHERE t.id=$1 AND t.order_id=$2`, ticket.ID, order.ID); err != nil {
+			return nil, nil, fmt.Errorf("failed to snapshot ticket price: %w", err)
+		}
+	}
+	var allocatedMinor, orderMinor int64
+	if err := tx.QueryRow(ctx, `SELECT
+		coalesce((SELECT sum(paid_minor) FROM billing.ticket_price_snapshots WHERE order_id=$1),0),
+		round(total_amount*100)::bigint FROM billing.orders WHERE id=$1`, order.ID).
+		Scan(&allocatedMinor, &orderMinor); err != nil {
+		return nil, nil, fmt.Errorf("failed to verify ticket price allocation: %w", err)
+	}
+	if allocatedMinor != orderMinor || allocatedMinor <= 0 {
+		return nil, nil, fmt.Errorf("ticket amounts do not equal the persisted order total")
 	}
 
 	if err := tx.Commit(ctx); err != nil {

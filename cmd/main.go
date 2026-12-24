@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -33,12 +34,12 @@ func main() {
 	cfg := config.Load()
 	grpcServer, err := apigrpc.NewSecureServer(cfg)
 	if err != nil {
-		log.Fatalf("gRPC security configuration: %v", err)
+		log.Fatalf("gRPC security configuration: %T", err)
 	}
 	defer grpcServer.Stop()
 
 	if err := database.Init(); err != nil {
-		log.Fatalf("❌ Failed to initialize database pool: %v", err)
+		log.Fatalf("❌ Failed to initialize database pool: %T", err)
 	}
 	defer database.Close()
 
@@ -77,7 +78,7 @@ func main() {
 		[]byte(cfg.TicketQR.SigningKey),
 	)
 	if err != nil {
-		log.Fatalf("❌ invalid ticket QR configuration: %v", err)
+		log.Fatalf("❌ invalid ticket QR configuration: %T", err)
 	}
 
 	// ================================================
@@ -87,7 +88,7 @@ func main() {
 	// Crear cliente Redis
 	redisClient, err := cache.NewRedisClient(cfg.Redis.URL, cfg.Redis.Password, cfg.Redis.DB)
 	if err != nil {
-		log.Printf("⚠️ Redis not available: %v", err)
+		log.Printf("⚠️ Redis not available: %T", err)
 	} else {
 		log.Println("✅ Redis connected")
 	}
@@ -121,7 +122,7 @@ func main() {
 	)
 	userService := services.NewUserService(
 		userRepo,
-		customerRepo,
+		userRepo,
 		nil,
 		hasher,
 		jwtService,
@@ -158,12 +159,22 @@ func main() {
 
 	customerHandler := handlersgrpc.NewCustomerHandler(customerService)
 	ticketHandler := handlersgrpc.NewTicketHandler(ticketService)
+	buyerAuthorization := services.NewBuyerAuthorizationService(userRepo, customerRepo)
+	buyerAuthorization.SetEventManagementRepos(eventRepo, organizerRepo)
+	buyerAuthorization.SetOrderRepo(orderRepo)
+	customerHandler.SetBuyerAuthorization(buyerAuthorization)
+	ticketHandler.SetBuyerAuthorization(buyerAuthorization)
 	eventHandler := handlersgrpc.NewEventHandler(eventService)
+	eventHandler.SetEventAuthorization(buyerAuthorization)
 	userHandler := handlersgrpc.NewUserHandler(userService, cfg.JWT.SecretKey)
+	userHandler.SetBuyerAuthorization(buyerAuthorization)
 	categoryHandler := handlersgrpc.NewCategoryHandler(categoryService)
+	categoryHandler.SetEventAuthorization(buyerAuthorization)
 	ticketTypeHandler := handlersgrpc.NewTicketTypeHandler(ticketTypeService)
+	ticketTypeHandler.SetEventAuthorization(buyerAuthorization)
 	orderHandler := handlersgrpc.NewOrderHandler(orderService)
 	paymentHandler := handlersgrpc.NewPaymentHandler(paymentService)
+	paymentHandler.SetBuyerAuthorization(buyerAuthorization)
 	webhookHandler := handlersgrpc.NewWebhookHandler(paymentService)
 
 	log.Println("✅ Handlers específicos creados")
@@ -180,6 +191,16 @@ func main() {
 		paymentHandler,
 		webhookHandler,
 	)
+	// A5.1.22 remains disabled by default. Production enablement requires a
+	// separate reviewed release after provider execution and reconciliation pass.
+	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
+		refundService := services.NewTicketRefundRequestService(ticketRepo, buyerAuthorization)
+		refundService.SetExecutionProvider(stripeClient, paymentRepo)
+		paymentService.SetRefundReconciliationEnabled(true)
+		handler.SetTicketRefundHandler(handlersgrpc.NewTicketRefundHandler(
+			refundService,
+		))
+	}
 
 	log.Println("✅ Handler unificado creado")
 
@@ -188,7 +209,9 @@ func main() {
 }
 
 func startServer(handler *handlersgrpc.Handler, port string, server *grpc.Server) {
-	address := ":" + port
+	// Empty host preserves the existing production address; isolated tests set
+	// OSMI_GRPC_BIND_HOST to 127.0.0.1.
+	address := net.JoinHostPort(os.Getenv("OSMI_GRPC_BIND_HOST"), port)
 
 	pb.RegisterOsmiServiceServer(server, handler)
 
@@ -207,18 +230,21 @@ func startServer(handler *handlersgrpc.Handler, port string, server *grpc.Server
 			w.Write([]byte(`{"status":"healthy","service":"osmi-server"}`))
 		})
 
-		log.Printf("Health check en :%s/health", "8081")
-		http.ListenAndServe(":8081", nil)
+		// An optional bind host keeps isolated tests on loopback. Empty retains
+		// the existing production listen address.
+		healthAddress := net.JoinHostPort(os.Getenv("OSMI_HEALTH_BIND_HOST"), "8081")
+		log.Printf("Health check en %s/health", healthAddress)
+		http.ListenAndServe(healthAddress, nil)
 	}()
 
 	lis, err := net.Listen("tcp", address)
 	if err != nil {
-		log.Fatalf("❌ Error escuchando: %v", err)
+		log.Fatalf("❌ Error escuchando: %T", err)
 	}
 
 	log.Printf("🚀gRPC server en %s", address)
 
 	if err := server.Serve(lis); err != nil {
-		log.Fatalf("❌ Error sirviendo: %v", err)
+		log.Fatalf("❌ Error sirviendo: %T", err)
 	}
 }

@@ -52,9 +52,10 @@ type CustomerFilter struct {
 
 // Errores específicos del repositorio
 var (
-	ErrCustomerNotFound      = errors.New("customer not found")
-	ErrCustomerEmailExists   = errors.New("customer email already exists")
-	ErrCustomerAlreadyLinked = errors.New("customer already linked to a user")
+	ErrCustomerNotFound       = errors.New("customer not found")
+	ErrCustomerEmailExists    = errors.New("customer email already exists")
+	ErrCustomerEmailAmbiguous = errors.New("multiple customers share this email")
+	ErrCustomerAlreadyLinked  = errors.New("customer already linked to a user")
 )
 
 type CustomerRepository interface {

@@ -17,7 +17,10 @@ import (
 type CategoryHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	categoryService *services.CategoryService
+	eventAccess     eventAuthorizer
 }
+
+func (h *CategoryHandler) SetEventAuthorization(access eventAuthorizer) { h.eventAccess = access }
 
 func NewCategoryHandler(categoryService *services.CategoryService) *CategoryHandler {
 	return &CategoryHandler{
@@ -27,6 +30,12 @@ func NewCategoryHandler(categoryService *services.CategoryService) *CategoryHand
 
 // CreateCategory maneja la creación de una nueva categoría para un evento
 func (h *CategoryHandler) CreateCategory(ctx context.Context, req *osmi.CreateCategoryRequest) (*osmi.CategoryResponse, error) {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequireEventManager(ctx, req.GetEventId()); err != nil {
+		return nil, eventAccessError(err)
+	}
 	// Validaciones básicas
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
@@ -60,7 +69,7 @@ func (h *CategoryHandler) CreateCategory(ctx context.Context, req *osmi.CreateCa
 	// Llamar al servicio - AHORA CREA LA CATEGORÍA DIRECTAMENTE CON EL EVENTO
 	category, err := h.categoryService.CreateCategory(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "category creation failed")
 	}
 
 	// ❌ ELIMINADO: AddEventToCategory - ya no es necesario porque la categoría ya tiene event_id
@@ -73,11 +82,14 @@ func (h *CategoryHandler) GetEventCategories(ctx context.Context, req *osmi.GetE
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event public_id is required")
 	}
+	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId) != nil {
+		return nil, status.Error(codes.NotFound, "event not found")
+	}
 
 	// 🔥 USAR EL NUEVO MÉTODO DEL SERVICIO
 	categories, err := h.categoryService.GetCategoriesByEvent(ctx, req.PublicId, nil)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "categories not found")
 	}
 
 	// Convertir a respuesta

@@ -17,7 +17,10 @@ import (
 type CustomerHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	customerService *services.CustomerService
+	buyerAccess     buyerAuthorizer
 }
+
+func (h *CustomerHandler) SetBuyerAuthorization(access buyerAuthorizer) { h.buyerAccess = access }
 
 func stringPtr(v string) *string {
 	if v == "" {
@@ -38,6 +41,12 @@ func NewCustomerHandler(customerService *services.CustomerService) *CustomerHand
 
 // CreateCustomer maneja la creación de un nuevo cliente
 func (h *CustomerHandler) CreateCustomer(ctx context.Context, req *osmi.CreateCustomerRequest) (*osmi.CustomerResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
@@ -71,7 +80,7 @@ func (h *CustomerHandler) CreateCustomer(ctx context.Context, req *osmi.CreateCu
 
 	customer, err := h.customerService.CreateCustomer(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "customer could not be created")
 	}
 
 	return &osmi.CustomerResponse{
@@ -91,13 +100,24 @@ func (h *CustomerHandler) CreateCustomer(ctx context.Context, req *osmi.CreateCu
 
 // GetCustomer obtiene un cliente por su ID público
 func (h *CustomerHandler) GetCustomer(ctx context.Context, req *osmi.GetCustomerRequest) (*osmi.CustomerResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return nil, privateAccessError(err)
+	}
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "public_id cannot be empty")
 	}
 
 	customer, err := h.customerService.GetCustomer(ctx, req.PublicId)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "record not found")
+	}
+	if err := h.buyerAccess.RequireCustomerOwner(ctx, customer); err != nil {
+		if adminErr := h.buyerAccess.RequireSuperuser(ctx); adminErr != nil {
+			return nil, privateAccessError(err)
+		}
 	}
 
 	return &osmi.CustomerResponse{
@@ -117,6 +137,12 @@ func (h *CustomerHandler) GetCustomer(ctx context.Context, req *osmi.GetCustomer
 
 // UpdateCustomer actualiza la información de un cliente
 func (h *CustomerHandler) UpdateCustomer(ctx context.Context, req *osmi.UpdateCustomerRequest) (*osmi.CustomerResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "customer public_id is required")
 	}
@@ -130,7 +156,7 @@ func (h *CustomerHandler) UpdateCustomer(ctx context.Context, req *osmi.UpdateCu
 
 	customer, err := h.customerService.UpdateCustomer(ctx, req.PublicId, updateReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "customer could not be updated")
 	}
 
 	return &osmi.CustomerResponse{
@@ -150,6 +176,12 @@ func (h *CustomerHandler) UpdateCustomer(ctx context.Context, req *osmi.UpdateCu
 
 // ListCustomers lista clientes con filtros y paginación
 func (h *CustomerHandler) ListCustomers(ctx context.Context, req *osmi.ListCustomersRequest) (*osmi.CustomerListResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	// ============================================================
 	// CRÍTICO: req.Filter puede ser nil
 	// ============================================================
@@ -196,7 +228,7 @@ func (h *CustomerHandler) ListCustomers(ctx context.Context, req *osmi.ListCusto
 	// Llamar al servicio
 	customers, total, err := h.customerService.ListCustomers(ctx, filter, pagination)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "customer list unavailable")
 	}
 
 	// Convertir a respuesta
@@ -234,9 +266,15 @@ func (h *CustomerHandler) ListCustomers(ctx context.Context, req *osmi.ListCusto
 
 // GetCustomerStats obtiene estadísticas de clientes
 func (h *CustomerHandler) GetCustomerStats(ctx context.Context, req *osmi.Empty) (*osmi.CustomerStatsResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	stats, err := h.customerService.GetCustomerStats(ctx)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "customer statistics unavailable")
 	}
 
 	topCountries := make([]*osmi.CountryStats, len(stats.TopCountries))

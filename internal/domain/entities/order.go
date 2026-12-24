@@ -42,8 +42,9 @@ type Order struct {
 	PromotionID   *int64  `json:"promotion_id,omitempty" db:"promotion_id"`
 
 	// Mejor usar map directo, no *map
-	Metadata map[string]interface{} `json:"metadata,omitempty" db:"metadata,type:jsonb"`
-	Notes    *string                `json:"notes,omitempty" db:"notes"`
+	Metadata      map[string]interface{} `json:"metadata,omitempty" db:"metadata,type:jsonb"`
+	CheckoutProof string                 `json:"-" db:"-"` // returned once; only its hash is persisted
+	Notes         *string                `json:"notes,omitempty" db:"notes"`
 
 	IPAddress *string `json:"ip_address,omitempty" db:"ip_address"`
 	UserAgent *string `json:"user_agent,omitempty" db:"user_agent"`

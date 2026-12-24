@@ -11,7 +11,7 @@ import (
 	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
 )
 
-// Any call other than GetByPublicID (including a write or transaction) panics.
+// Only the credential lookup and refund-hold read are allowed; writes panic.
 type validationTicketRepo struct {
 	repository.TicketRepository
 	ticket *entities.Ticket
@@ -22,6 +22,13 @@ type validationTicketRepo struct {
 func (r *validationTicketRepo) GetByPublicID(_ context.Context, id string) (*entities.Ticket, error) {
 	r.reads++
 	return r.ticket, r.err
+}
+
+func (r *validationTicketRepo) IsRefundHeld(_ context.Context, id int64) (bool, error) {
+	if r.ticket == nil || id != r.ticket.ID {
+		return false, errors.New("unexpected refund hold lookup")
+	}
+	return false, nil
 }
 
 func TestValidateEventAuthorizationBeforeSignature(t *testing.T) {
@@ -70,7 +77,7 @@ func TestValidateEventReadOnly(t *testing.T) {
 	}
 	for _, state := range []string{"sold", "checked_in", "reserved", "refunded", "cancelled"} {
 		t.Run(state, func(t *testing.T) {
-			ticket := &entities.Ticket{PublicID: ticketID, EventID: 88, Status: state}
+			ticket := &entities.Ticket{PublicID: ticketID, EventID: 88, Status: state, QRCodeData: &credential}
 			before := *ticket
 			repo := &validationTicketRepo{ticket: ticket}
 			events := authEventRepoStub{find: func(_ context.Context, id string) (*entities.Event, error) {

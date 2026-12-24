@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 )
 
 // EventRepository implementa la interfaz repository.EventRepository usando PostgreSQL
@@ -288,7 +289,7 @@ func (r *EventRepository) GetByPublicID(ctx context.Context, publicID string) (*
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("event not found: %s", publicID)
+			return nil, fmt.Errorf("%w: %s", repository.ErrEventNotFound, publicID)
 		}
 		return nil, r.handleError(err, "failed to get event by public ID")
 	}
@@ -425,6 +426,21 @@ func (r *EventRepository) GetBySlug(ctx context.Context, slug string) (*entities
 	return &event, nil
 }
 
+// IncrementViewCount records a view without writing any stale event fields.
+func (r *EventRepository) IncrementViewCount(ctx context.Context, id int64) (int, error) {
+	var count int
+	err := r.db.QueryRow(ctx, `
+		UPDATE ticketing.events
+		SET view_count = view_count + 1
+		WHERE id = $1
+		RETURNING view_count
+	`, id).Scan(&count)
+	if err != nil {
+		return 0, r.handleError(err, "failed to increment event views")
+	}
+	return count, nil
+}
+
 // Update actualiza evento
 func (r *EventRepository) Update(ctx context.Context, event *entities.Event) error {
 	tagsJSON, err := json.Marshal(event.Tags)
@@ -518,6 +534,9 @@ func (r *EventRepository) Delete(ctx context.Context, id int64) error {
 // List devuelve eventos con filtros
 func (r *EventRepository) List(ctx context.Context, filter map[string]interface{}, limit, offset int) ([]*entities.Event, int64, error) {
 	where := []string{"1=1"}
+	if filter["public_only"] == true {
+		where = append(where, "visibility='public' AND status NOT IN ('draft','scheduled','archived')")
+	}
 	args := pgx.NamedArgs{}
 	argPos := 1
 
@@ -527,8 +546,13 @@ func (r *EventRepository) List(ctx context.Context, filter map[string]interface{
 		argPos++
 	}
 	if val, ok := filter["organizer_id"]; ok {
-		where = append(where, fmt.Sprintf("organizer_id = @org_%d", argPos))
+		where = append(where, fmt.Sprintf("organizer_id = (SELECT id FROM ticketing.organizers WHERE public_uuid::text = @org_%d)", argPos))
 		args[fmt.Sprintf("org_%d", argPos)] = val
+		argPos++
+	}
+	if val, ok := filter["organizer_id_numeric"]; ok {
+		where = append(where, fmt.Sprintf("organizer_id = @org_num_%d", argPos))
+		args[fmt.Sprintf("org_num_%d", argPos)] = val
 		argPos++
 	}
 	if val, ok := filter["status"]; ok {
@@ -688,7 +712,7 @@ func (r *EventRepository) List(ctx context.Context, filter map[string]interface{
 // ListByOrganizer lista eventos de un organizador
 func (r *EventRepository) ListByOrganizer(ctx context.Context, organizerID int64, limit, offset int) ([]*entities.Event, int64, error) {
 	filter := map[string]interface{}{
-		"organizer_id": organizerID,
+		"organizer_id_numeric": organizerID,
 	}
 	return r.List(ctx, filter, limit, offset)
 }
@@ -712,6 +736,35 @@ func (r *EventRepository) ListFeatured(ctx context.Context, limit int) ([]*entit
 }
 
 // GetEventCategories obtiene categorías de un evento
+// ActiveTicketCounts returns currently valid sold or checked-in tickets for a
+// page of events in one query. Refunded and cancelled credentials are excluded.
+func (r *EventRepository) ActiveTicketCounts(ctx context.Context, eventIDs []int64) (map[int64]int64, error) {
+	counts := make(map[int64]int64, len(eventIDs))
+	if len(eventIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT event_id, COUNT(*)
+		FROM ticketing.tickets
+		WHERE event_id = ANY($1) AND status IN ('sold', 'checked_in')
+		GROUP BY event_id`, eventIDs)
+	if err != nil {
+		return nil, r.handleError(err, "failed to count active tickets")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, count int64
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, r.handleError(err, "failed to scan active ticket count")
+		}
+		counts[id] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, r.handleError(err, "failed to iterate active ticket counts")
+	}
+	return counts, nil
+}
+
 func (r *EventRepository) GetEventCategories(ctx context.Context, eventID int64) ([]*entities.Category, error) {
 	query := `
 		SELECT c.*

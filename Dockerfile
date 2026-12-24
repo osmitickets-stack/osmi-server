@@ -20,7 +20,7 @@ RUN CGO_ENABLED=0 \
     -trimpath \
     -ldflags="-s -w" \
     -o server \
-    ./cmd/main.go
+    ./cmd
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     -trimpath -ldflags="-s -w" \

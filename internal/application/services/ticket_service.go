@@ -3,6 +3,7 @@ package services
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -327,6 +328,9 @@ func (s *TicketService) CheckInTicket(
 	if ticket.PublicID != ticketPublicID {
 		return nil, ErrTicketCredentialInvalid
 	}
+	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
+		return nil, ErrTicketCredentialInvalid
+	}
 
 	result := &ticketdto.TicketCheckInResponse{
 		Accepted:       false,
@@ -342,6 +346,14 @@ func (s *TicketService) CheckInTicket(
 	// usando el contexto del evento equivocado.
 	if ticket.EventID != event.ID {
 		result.Result = "WRONG_EVENT"
+		return result, nil
+	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
+	if held {
+		result.Result = "REFUND_PROCESSING"
 		return result, nil
 	}
 
@@ -427,21 +439,17 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if req.ToCustomerID == "" {
 		return nil, errors.New("to_customer_id is required")
 	}
+	if req.OwnerCustomerID <= 0 {
+		return nil, ErrBuyerAccessDenied
+	}
 
 	ticket, err := s.ticketRepo.GetByPublicID(ctx, req.TicketID)
 	if err != nil {
 		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
-	// Si se proporciona from_customer_id, validar ownership
-	if req.FromCustomerID != "" {
-		fromCustomer, err := s.customerRepo.GetByPublicID(ctx, req.FromCustomerID)
-		if err != nil {
-			return nil, fmt.Errorf("sender customer not found: %w", err)
-		}
-		if ticket.CustomerID == nil || *ticket.CustomerID != fromCustomer.ID {
-			return nil, errors.New("ticket does not belong to sender")
-		}
+	if ticket.CustomerID == nil || *ticket.CustomerID != req.OwnerCustomerID {
+		return nil, ErrBuyerAccessDenied
 	}
 
 	if !ticket.CanBeTransferred() {
@@ -452,13 +460,20 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if err != nil {
 		return nil, fmt.Errorf("recipient customer not found: %w", err)
 	}
-
-	transferToken := req.Token
-	if transferToken == "" {
-		transferToken = uuid.New().String()
+	if toCustomer == nil || !toCustomer.IsActive || toCustomer.UserID == nil || toCustomer.ID == req.OwnerCustomerID {
+		return nil, errors.New("recipient must have a distinct active account")
 	}
 
-	err = s.ticketRepo.Transfer(ctx, ticket.ID, toCustomer.ID, transferToken)
+	transferToken := uuid.New().String()
+	if s.ticketCredential == nil {
+		return nil, errors.New("ticket credential service is not configured")
+	}
+	newCredential, err := s.ticketCredential.SignFresh(ticket.PublicID)
+	if err != nil {
+		return nil, fmt.Errorf("rotate transferred ticket credential: %w", err)
+	}
+
+	err = s.ticketRepo.Transfer(ctx, ticket.ID, req.OwnerCustomerID, toCustomer.ID, transferToken, newCredential)
 	if err != nil {
 		return nil, fmt.Errorf("transfer failed: %w", err)
 	}
@@ -528,6 +543,16 @@ func (s *TicketService) ListTickets(ctx context.Context, filter *ticketdto.Ticke
 	}
 
 	if filter != nil {
+		if filter.EventPublicID != "" {
+			event, err := s.eventRepo.GetByPublicID(ctx, filter.EventPublicID)
+			if errors.Is(err, repository.ErrEventNotFound) {
+				return []*entities.Ticket{}, 0, nil
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("resolve ticket event filter: %w", err)
+			}
+			repoFilter.EventID = &event.ID
+		}
 		if filter.EventID != nil {
 			repoFilter.EventID = filter.EventID
 		}
@@ -829,6 +854,9 @@ func (s *TicketService) ValidateTicketCredential(
 	if ticket.PublicID != ticketPublicID {
 		return nil, ErrTicketCredentialInvalid
 	}
+	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
+		return nil, ErrTicketCredentialInvalid
+	}
 
 	if ticket.EventID != event.ID {
 		return nil, ErrTicketCheckInWrongEvent
@@ -913,6 +941,10 @@ func (s *TicketService) VerifyTicketCredential(
 	if err != nil {
 		return nil, err
 	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
 
 	result := &ticketdto.TicketCredentialValidationResponse{
 		Authentic:       true,
@@ -929,8 +961,12 @@ func (s *TicketService) VerifyTicketCredential(
 
 	switch ticket.Status {
 	case string(enums.TicketStatusSold):
-		result.CanCheckIn = true
-		result.Result = "VALID"
+		if held {
+			result.Result = "REFUND_PROCESSING"
+		} else {
+			result.CanCheckIn = true
+			result.Result = "VALID"
+		}
 
 	case string(enums.TicketStatusCheckedIn):
 		result.Result = "ALREADY_CHECKED_IN"

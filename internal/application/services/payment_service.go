@@ -23,16 +23,17 @@ import (
 )
 
 type PaymentService struct {
-	paymentRepo      repository.PaymentRepository
-	orderRepo        repository.OrderRepository
-	ticketRepo       repository.TicketRepository
-	ticketTypeRepo   repository.TicketTypeRepository
-	eventRepo        repository.EventRepository
-	stripeClient     stripeIntentClient
-	webhookSecret    string
-	emailClient      *email.SESClient
-	emailOutbox      *email.TicketEmailOutbox
-	ticketCredential *security.TicketCredentialService
+	paymentRepo                 repository.PaymentRepository
+	orderRepo                   repository.OrderRepository
+	ticketRepo                  repository.TicketRepository
+	ticketTypeRepo              repository.TicketTypeRepository
+	eventRepo                   repository.EventRepository
+	stripeClient                stripeIntentClient
+	webhookSecret               string
+	emailClient                 *email.SESClient
+	emailOutbox                 *email.TicketEmailOutbox
+	ticketCredential            *security.TicketCredentialService
+	refundReconciliationEnabled bool
 }
 
 type stripeIntentClient interface {
@@ -172,6 +173,12 @@ func (s *PaymentService) SetTicketEmailOutbox(outbox *email.TicketEmailOutbox) {
 	s.emailOutbox = outbox
 }
 
+// SetRefundReconciliationEnabled is an explicit release gate. The default is
+// false until request creation, review operations and alerting are complete.
+func (s *PaymentService) SetRefundReconciliationEnabled(enabled bool) {
+	s.refundReconciliationEnabled = enabled
+}
+
 func strPtr(s string) *string {
 	return &s
 }
@@ -263,17 +270,11 @@ func (s *PaymentService) HandleWebhook(
 		}
 
 		if processed {
-			log.Printf(
-				"ℹ️ Stripe event already processed: %s",
-				event.ID,
-			)
+			log.Print("Stripe event already processed")
 			return nil
 		}
 
-		log.Printf(
-			"ℹ️ Retrying incomplete Stripe event: %s",
-			event.ID,
-		)
+		log.Print("Retrying incomplete Stripe event")
 	}
 
 	switch event.Type {
@@ -300,11 +301,11 @@ func (s *PaymentService) HandleWebhook(
 
 		// Un pago reembolsado no debe volver a entrar al fulfillment.
 		if paymentEntity.Status == "refunded" {
-			log.Printf(
-				"ℹ️ Ignoring payment_intent.succeeded for refunded payment: %s",
-				paymentIntent.ID,
-			)
+			log.Print("Ignoring success callback for refunded payment")
 			break
+		}
+		if paymentEntity.Status == "partially_refunded" {
+			return fmt.Errorf("payment has a partial refund requiring reconciliation before fulfillment")
 		}
 
 		orderPublicID := paymentIntent.Metadata["order_id"]
@@ -312,6 +313,19 @@ func (s *PaymentService) HandleWebhook(
 			return fmt.Errorf(
 				"order_id not found in payment intent metadata",
 			)
+		}
+		// Verify the provider's order reference against the locally persisted
+		// payment before changing either financial record. A signed event can
+		// still carry stale or inconsistent metadata.
+		order, err := s.orderRepo.FindByPublicID(ctx, orderPublicID)
+		if err != nil {
+			return fmt.Errorf("order not found for payment intent: %w", err)
+		}
+		if paymentEntity.OrderID != order.ID {
+			return fmt.Errorf("payment intent does not belong to referenced order")
+		}
+		if order.Status != "pending" && order.Status != "completed" {
+			return fmt.Errorf("order is not eligible for payment fulfillment")
 		}
 
 		now := time.Now()
@@ -336,18 +350,6 @@ func (s *PaymentService) HandleWebhook(
 					err,
 				)
 			}
-		}
-
-		order, err := s.orderRepo.FindByPublicID(
-			ctx,
-			orderPublicID,
-		)
-		if err != nil {
-			return fmt.Errorf(
-				"order not found for public_id %s: %w",
-				orderPublicID,
-				err,
-			)
 		}
 
 		if order.PaymentStatus != "paid" {
@@ -378,6 +380,32 @@ func (s *PaymentService) HandleWebhook(
 				err,
 			)
 		}
+
+	case "refund.created", "refund.updated", "refund.failed", "charge.refund.updated":
+		if !s.refundReconciliationEnabled {
+			return fmt.Errorf("ticket-level refund reconciliation is not enabled")
+		}
+		var refund stripe.Refund
+		if err := json.Unmarshal(event.Data.Raw, &refund); err != nil {
+			return fmt.Errorf("failed to parse provider refund: %w", err)
+		}
+		if refund.PaymentIntent == nil || refund.PaymentIntent.ID == "" {
+			return fmt.Errorf("provider refund has no payment intent identity; review required")
+		}
+		if err := s.paymentRepo.ReconcileStripeRefund(ctx, repository.StripeRefund{
+			ID: refund.ID, PaymentIntentID: refund.PaymentIntent.ID,
+			RequestPublicID: refund.Metadata["osmi_refund_request"],
+			AmountMinor:     refund.Amount, Currency: string(refund.Currency),
+			Status: string(refund.Status), Reason: string(refund.Reason),
+		}); err != nil {
+			return fmt.Errorf("provider refund reconciliation incomplete: %w", err)
+		}
+
+	case "charge.refunded":
+		// This event is a charge snapshot, not a unique refund. A separate
+		// refund.* event (or explicit operator reconciliation) must identify
+		// each refund before this event can be acknowledged as reconciled.
+		return fmt.Errorf("charge refund summary requires individual refund reconciliation")
 
 	case "payment_intent.payment_failed", "payment_intent.canceled":
 		var paymentIntent stripe.PaymentIntent
@@ -468,10 +496,7 @@ func (s *PaymentService) ProcessPaidOrder(
 
 	if order.Status == "completed" {
 
-		log.Printf(
-			"ℹ️ Order already completed: %s",
-			order.PublicID,
-		)
+		log.Print("Order already completed")
 
 		return tx.Commit(ctx)
 	}
@@ -717,10 +742,7 @@ func (s *PaymentService) ProcessPaidOrder(
 		order = freshOrder
 	}
 
-	log.Printf(
-		"✅ Order processed successfully: %s",
-		order.PublicID,
-	)
+	log.Print("Order processed successfully")
 
 	return nil
 }
@@ -829,7 +851,14 @@ func (s *PaymentService) CreatePaymentIntent(
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM billing.payments WHERE order_id=$1 AND cancelled_at IS NOT NULL`, order.ID).Scan(&attempt); err != nil {
 		return nil, fmt.Errorf("failed to count canceled payment attempts: %w", err)
 	}
-	pi, err := s.stripeClient.CreatePaymentIntent(int64(order.TotalAmount*100), currency, order.PublicID, attempt)
+	var amountMinor int64
+	if err := tx.QueryRow(ctx, `SELECT round(total_amount*100)::bigint FROM billing.orders WHERE id=$1`, order.ID).Scan(&amountMinor); err != nil {
+		return nil, fmt.Errorf("failed to load persisted payment amount: %w", err)
+	}
+	if amountMinor <= 0 {
+		return nil, fmt.Errorf("persisted payment amount is invalid")
+	}
+	pi, err := s.stripeClient.CreatePaymentIntent(amountMinor, currency, order.PublicID, attempt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Stripe payment intent: %w", err)
 	}

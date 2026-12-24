@@ -62,7 +62,7 @@ func concurrencyTicketType(t *testing.T, pool *pgxpool.Pool, total int) int64 {
 	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.organizers(name,slug,contact_email) VALUES ('Concurrency Organizer',$1,'integration@example.invalid') RETURNING id`, fmt.Sprintf("race-org-%d", suffix)).Scan(&organizerID); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.events(organizer_id,slug,name,starts_at,ends_at) VALUES ($1,$2,'Concurrency Event',NOW()+INTERVAL '1 day',NOW()+INTERVAL '1 day 2 hours') RETURNING id`, organizerID, fmt.Sprintf("race-event-%d", suffix)).Scan(&eventID); err != nil {
+	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.events(organizer_id,slug,name,starts_at,ends_at,status,visibility) VALUES ($1,$2,'Concurrency Event',NOW()+INTERVAL '1 day',NOW()+INTERVAL '1 day 2 hours','published','public') RETURNING id`, organizerID, fmt.Sprintf("race-event-%d", suffix)).Scan(&eventID); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.ticket_types(event_id,name,base_price,currency,total_quantity,reserved_quantity,sold_quantity) VALUES ($1,'Concurrency Ticket',10,'MXN',$2,0,0) RETURNING id`, eventID, total).Scan(&typeID); err != nil {

@@ -44,7 +44,8 @@ func (r *CustomerRepository) handleError(err error, context string) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "23505": // Unique violation
-			if strings.Contains(pgErr.ConstraintName, "customers_email_key") {
+			if strings.Contains(pgErr.ConstraintName, "customers_email_key") ||
+				strings.Contains(pgErr.ConstraintName, "customers_registered_email_key") {
 				return repository.ErrCustomerEmailExists
 			}
 			if strings.Contains(pgErr.ConstraintName, "customers_public_uuid_key") {
@@ -103,7 +104,7 @@ func (r *CustomerRepository) Find(ctx context.Context, filter *repository.Custom
 		}
 
 		if filter.Email != nil {
-			conditions = append(conditions, fmt.Sprintf("email = @email_%d", argPos))
+			conditions = append(conditions, fmt.Sprintf("lower(email::text) = lower(@email_%d)", argPos))
 			args[fmt.Sprintf("email_%d", argPos)] = *filter.Email
 			argPos++
 		}
@@ -373,11 +374,11 @@ func (r *CustomerRepository) GetByPublicID(ctx context.Context, publicID string)
 	return customers[0], nil
 }
 
-// GetByEmail obtiene un cliente por su email
+// GetByEmail refuses ambiguous emails. Email alone is not proof of ownership.
 func (r *CustomerRepository) GetByEmail(ctx context.Context, email string) (*entities.Customer, error) {
 	filter := &repository.CustomerFilter{
 		Email: &email,
-		Limit: 1,
+		Limit: 2,
 	}
 
 	customers, _, err := r.Find(ctx, filter)
@@ -387,6 +388,9 @@ func (r *CustomerRepository) GetByEmail(ctx context.Context, email string) (*ent
 
 	if len(customers) == 0 {
 		return nil, repository.ErrCustomerNotFound
+	}
+	if len(customers) > 1 {
+		return nil, repository.ErrCustomerEmailAmbiguous
 	}
 
 	return customers[0], nil
@@ -413,6 +417,10 @@ func (r *CustomerRepository) GetByUserID(ctx context.Context, userID int64) (*en
 
 // Create inserta un nuevo cliente
 func (r *CustomerRepository) Create(ctx context.Context, customer *entities.Customer) error {
+	return r.createWith(ctx, r.db, customer)
+}
+
+func (r *CustomerRepository) createWith(ctx context.Context, db registrationQueryRow, customer *entities.Customer) error {
 	query := `
 		INSERT INTO crm.customers (
 			public_uuid, user_id, full_name, email, phone,
@@ -445,7 +453,7 @@ func (r *CustomerRepository) Create(ctx context.Context, customer *entities.Cust
 		return fmt.Errorf("failed to marshal communication preferences: %w", err)
 	}
 
-	err = r.db.QueryRow(ctx, query,
+	err = db.QueryRow(ctx, query,
 		customer.UserID, customer.FullName, customer.Email, customer.Phone,
 		customer.CompanyName, customer.AddressLine1, customer.AddressLine2,
 		customer.City, customer.State, customer.PostalCode, customer.Country,

@@ -43,7 +43,8 @@ func (r *UserRepository) handleError(err error, context string) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "23505": // Unique violation
-			if strings.Contains(pgErr.ConstraintName, "users_email_key") {
+			if strings.Contains(pgErr.ConstraintName, "users_email_key") ||
+				strings.Contains(pgErr.ConstraintName, "users_email_ci_key") {
 				return repository.ErrUserEmailExists
 			}
 			if strings.Contains(pgErr.ConstraintName, "users_username_key") {
@@ -95,7 +96,7 @@ func (r *UserRepository) Find(ctx context.Context, filter *repository.UserFilter
 		}
 
 		if filter.Email != nil {
-			conditions = append(conditions, fmt.Sprintf("email = @email_%d", argPos))
+			conditions = append(conditions, fmt.Sprintf("lower(email::text) = lower(@email_%d)", argPos))
 			args[fmt.Sprintf("email_%d", argPos)] = *filter.Email
 			argPos++
 		}
@@ -359,6 +360,14 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*e
 
 // Create inserta un nuevo usuario
 func (r *UserRepository) Create(ctx context.Context, user *entities.User) error {
+	return r.createWith(ctx, r.db, user)
+}
+
+type registrationQueryRow interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (r *UserRepository) createWith(ctx context.Context, db registrationQueryRow, user *entities.User) error {
 	query := `
 		INSERT INTO auth.users (
 			public_uuid, email, phone, username, password_hash,
@@ -381,7 +390,7 @@ func (r *UserRepository) Create(ctx context.Context, user *entities.User) error 
 		RETURNING id, public_uuid, created_at, updated_at
 	`
 
-	err := r.db.QueryRow(ctx, query,
+	err := db.QueryRow(ctx, query,
 		user.Email, user.Phone, user.Username, user.PasswordHash,
 		user.FirstName, user.LastName, user.FullName, user.AvatarURL, user.DateOfBirth,
 		user.EmailVerified, user.PhoneVerified, user.VerifiedAt,
@@ -397,6 +406,28 @@ func (r *UserRepository) Create(ctx context.Context, user *entities.User) error 
 		return r.handleError(err, "failed to create user")
 	}
 
+	return nil
+}
+
+// CreateCustomerAccount commits the user and customer together. A uniqueness
+// conflict or any customer failure rolls back both inserts.
+func (r *UserRepository) CreateCustomerAccount(ctx context.Context, user *entities.User, customer *entities.Customer) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin customer registration: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if err := r.createWith(ctx, tx, user); err != nil {
+		return err
+	}
+	customer.UserID = &user.ID
+	if err := (&CustomerRepository{db: r.db}).createWith(ctx, tx, customer); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit customer registration: %w", err)
+	}
 	return nil
 }
 

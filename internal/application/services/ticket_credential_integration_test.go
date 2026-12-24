@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	ticketdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/ticket"
+	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
 )
@@ -878,6 +882,105 @@ func TestVerifyTicketCredentialIntegration(t *testing.T) {
 		refundedResult.Result,
 		cancelledResult.Result,
 	)
+
+	// A transfer must both change ownership atomically and revoke the old QR.
+	var ownerID, recipientA, recipientB int64
+	var accountIDs []int64
+	var accountPublicIDs []string
+	for _, destination := range []*int64{&ownerID, &recipientA, &recipientB} {
+		email := "transfer-" + uuid.NewString() + "@example.invalid"
+		var userID int64
+		var publicID string
+		if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash,is_active) VALUES ($1,'test-only',true) RETURNING id,public_uuid::text`, email).Scan(&userID, &publicID); err != nil {
+			t.Fatal(err)
+		}
+		accountIDs = append(accountIDs, userID)
+		accountPublicIDs = append(accountPublicIDs, publicID)
+		if err := pool.QueryRow(ctx, `INSERT INTO crm.customers(user_id,full_name,email) VALUES ($1,$2,$3) RETURNING id`, userID, "Transfer fixture", email).Scan(destination); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_, _ = pool.Exec(cleanup, `UPDATE ticketing.tickets SET customer_id=NULL WHERE id=$1`, soldTicketID)
+		for _, id := range []int64{ownerID, recipientA, recipientB} {
+			_, _ = pool.Exec(cleanup, `DELETE FROM crm.customers WHERE id=$1`, id)
+		}
+		for _, id := range accountIDs {
+			_, _ = pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, id)
+		}
+	})
+	if _, err := pool.Exec(ctx, `UPDATE ticketing.tickets SET customer_id=$1 WHERE id=$2`, ownerID, soldTicketID); err != nil {
+		t.Fatal(err)
+	}
+	newA, err := credentialService.SignFresh(soldPublicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newB, err := credentialService.SignFresh(soldPublicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for _, attempt := range []struct {
+		recipient  int64
+		credential string
+	}{{recipientA, newA}, {recipientB, newB}} {
+		wg.Add(1)
+		go func(recipient int64, newCredential string) {
+			defer wg.Done()
+			results <- ticketRepo.Transfer(ctx, soldTicketID, ownerID, recipient, uuid.NewString(), newCredential)
+		}(attempt.recipient, attempt.credential)
+	}
+	wg.Wait()
+	close(results)
+	var succeeded, rejected int
+	for err := range results {
+		if err == nil {
+			succeeded++
+		} else if errors.Is(err, repository.ErrTicketNotAvailable) {
+			rejected++
+		} else {
+			t.Fatalf("unexpected transfer result: %v", err)
+		}
+	}
+	if succeeded != 1 || rejected != 1 {
+		t.Fatalf("concurrent transfer outcomes: success=%d rejected=%d", succeeded, rejected)
+	}
+	if _, err := service.VerifyTicketCredential(ctx, soldCredential, eventPublicID); !errors.Is(err, ErrTicketCredentialInvalid) {
+		t.Fatalf("old owner's QR remained valid after transfer: %v", err)
+	}
+	if _, err := service.CheckInTicket(ctx, &ticketdto.CheckInTicketRequest{Credential: soldCredential, EventID: eventPublicID}); !errors.Is(err, ErrTicketCredentialInvalid) {
+		t.Fatalf("old owner's QR could reach check-in after transfer: %v", err)
+	}
+	var currentQR string
+	var currentOwner int64
+	if err := pool.QueryRow(ctx, `SELECT customer_id, qr_code_data FROM ticketing.tickets WHERE id=$1`, soldTicketID).Scan(&currentOwner, &currentQR); err != nil {
+		t.Fatal(err)
+	}
+	if !((currentOwner == recipientA && currentQR == newA) || (currentOwner == recipientB && currentQR == newB)) {
+		t.Fatal("new owner and QR were not saved atomically")
+	}
+	if _, err := service.VerifyTicketCredential(ctx, currentQR, eventPublicID); err != nil {
+		t.Fatalf("new owner's QR rejected: %v", err)
+	}
+	currentTicket, err := ticketRepo.GetByID(ctx, soldTicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := NewBuyerAuthorizationService(postgres.NewUserRepository(pool), postgres.NewCustomerRepository(pool))
+	if _, err := access.RequireTicketOwner(osmicontext.WithUserID(ctx, accountPublicIDs[0]), currentTicket); !errors.Is(err, ErrBuyerAccessDenied) {
+		t.Fatalf("former owner retained private ticket access: %v", err)
+	}
+	recipientAccount := accountPublicIDs[1]
+	if currentOwner == recipientB {
+		recipientAccount = accountPublicIDs[2]
+	}
+	if _, err := access.RequireTicketOwner(osmicontext.WithUserID(ctx, recipientAccount), currentTicket); err != nil {
+		t.Fatalf("new owner cannot retrieve current credential: %v", err)
+	}
 }
 
 func sameOptionalTime(

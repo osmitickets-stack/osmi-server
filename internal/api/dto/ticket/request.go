@@ -45,8 +45,9 @@ type CheckInTicketRequest struct {
 
 // TransferTicketRequest para transferir un ticket
 type TransferTicketRequest struct {
-	TicketID       string `json:"ticket_id" validate:"required"`
-	FromCustomerID string `json:"from_customer_id" validate:"required"`
-	ToCustomerID   string `json:"to_customer_id" validate:"required"`
-	Token          string `json:"token,omitempty"`
+	TicketID        string `json:"ticket_id" validate:"required"`
+	FromCustomerID  string `json:"from_customer_id" validate:"required"`
+	ToCustomerID    string `json:"to_customer_id" validate:"required"`
+	Token           string `json:"token,omitempty"`
+	OwnerCustomerID int64  `json:"-"`
 }

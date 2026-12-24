@@ -1,0 +1,11 @@
+[Unit]
+Description=Check OSMI refund review cases every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+Unit=osmi-refund-review-metrics.service
+
+[Install]
+WantedBy=timers.target
