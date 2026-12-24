@@ -91,13 +91,11 @@ func (o *TicketEmailOutbox) recordRefundGuestEvent(ctx context.Context, event *S
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var requestID int64
-	var status, recipient string
+	var status, recipientDigest string
 	var messageID *string
-	err = tx.QueryRow(ctx, `SELECT a.request_id,a.challenge_delivery_status,o.customer_email::text,a.challenge_message_id
-		FROM billing.refund_guest_access a JOIN billing.refund_requests r ON r.id=a.request_id
-		JOIN billing.orders o ON o.id=r.order_id
-		WHERE a.challenge_attempt_id=$1 FOR UPDATE OF a`, event.AttemptID).Scan(&requestID, &status, &recipient, &messageID)
+	err = tx.QueryRow(ctx, `SELECT status,recipient_sha256,message_id
+		FROM billing.refund_guest_send_attempts WHERE id=$1 FOR UPDATE`,
+		event.AttemptID).Scan(&status, &recipientDigest, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUntrackedSESEvent
 	}
@@ -107,22 +105,17 @@ func (o *TicketEmailOutbox) recordRefundGuestEvent(ctx context.Context, event *S
 	if messageID != nil && *messageID != "" && *messageID != event.Mail.MessageID {
 		return errors.New("refund challenge SES message mismatch")
 	}
-	if len(event.Mail.Destination) > 0 {
-		matched := false
-		for _, address := range event.Mail.Destination {
-			matched = matched || strings.EqualFold(strings.TrimSpace(address), recipient)
-		}
-		if !matched {
-			return errors.New("refund challenge recipient mismatch")
-		}
+	if len(event.Mail.Destination) != 1 || recipientHash(event.Mail.Destination[0]) != recipientDigest {
+		return errors.New("refund challenge recipient mismatch")
 	}
+	recipient := event.Mail.Destination[0]
 	if event.EventType == "Bounce" || event.EventType == "Complaint" {
 		matched := false
 		for _, address := range affectedRecipients(event) {
-			matched = matched || strings.EqualFold(strings.TrimSpace(address), recipient)
+			matched = matched || recipientHash(address) == recipientDigest
 		}
 		if event.EventType == "Complaint" && len(affectedRecipients(event)) == 0 && len(event.Mail.Destination) == 1 {
-			matched = strings.EqualFold(strings.TrimSpace(event.Mail.Destination[0]), recipient)
+			matched = true
 		}
 		if !matched {
 			return errors.New("refund challenge feedback recipient mismatch")
@@ -130,13 +123,14 @@ func (o *TicketEmailOutbox) recordRefundGuestEvent(ctx context.Context, event *S
 	}
 	newStatus := eventStatus(event.EventType)
 	if shouldAdvanceJob(status, newStatus, true) {
-		_, err = tx.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_delivery_status=$2::text,
-			challenge_message_id=COALESCE(challenge_message_id,$3)
-			WHERE request_id=$1`, requestID, newStatus, event.Mail.MessageID)
-	} else if messageID == nil || *messageID == "" {
-		_, err = tx.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_message_id=$2
-			WHERE request_id=$1`, requestID, event.Mail.MessageID)
+		status = newStatus
 	}
+	_, err = tx.Exec(ctx, `WITH feedback AS (
+		UPDATE billing.refund_guest_send_attempts SET status=$2,message_id=COALESCE(message_id,$3)
+		WHERE id=$1 RETURNING id,status,message_id
+	) UPDATE billing.refund_guest_access a SET challenge_delivery_status=feedback.status,
+		challenge_message_id=feedback.message_id,challenge_send_lease_until=NULL
+		FROM feedback WHERE a.challenge_attempt_id=feedback.id`, event.AttemptID, status, event.Mail.MessageID)
 	if err != nil {
 		return err
 	}
@@ -146,7 +140,7 @@ func (o *TicketEmailOutbox) recordRefundGuestEvent(ctx context.Context, event *S
 			_, err = tx.Exec(ctx, `INSERT INTO notifications.email_suppressions(recipient_sha256,reason)
 				VALUES($1,$2) ON CONFLICT (recipient_sha256) DO UPDATE
 				SET reason=EXCLUDED.reason,updated_at=now()
-				WHERE email_suppressions.reason='bounce' AND EXCLUDED.reason='complaint'`, recipientHash(recipient), reason)
+				WHERE email_suppressions.reason='bounce' AND EXCLUDED.reason='complaint'`, recipientDigest, reason)
 			if err != nil {
 				return err
 			}

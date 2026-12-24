@@ -63,12 +63,10 @@ func (d *RegistrationChallengeDispatcher) ProcessOne(ctx context.Context) (bool,
 			SET delivery_status='rejected',lease_until=NULL WHERE email=$1 AND delivery_status='preparing'`, email)
 		return true, err
 	}
-	var secret [32]byte
-	if _, err = rand.Read(secret[:]); err != nil {
+	code, digest, err := newEmailChallenge()
+	if err != nil {
 		return true, err
 	}
-	code := base64.RawURLEncoding.EncodeToString(secret[:])
-	digest := sha256.Sum256([]byte(code))
 	attempt := uuid.New()
 	started, err := d.beginSend(ctx, email, digest[:], attempt)
 	if err != nil || !started {
@@ -86,6 +84,15 @@ func (d *RegistrationChallengeDispatcher) ProcessOne(ctx context.Context) (bool,
 		return true, err
 	}
 	return true, nil
+}
+
+func newEmailChallenge() (string, [32]byte, error) {
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", [32]byte{}, err
+	}
+	code := base64.RawURLEncoding.EncodeToString(secret[:])
+	return code, sha256.Sum256([]byte(code)), nil
 }
 
 func (d *RegistrationChallengeDispatcher) claim(ctx context.Context) (string, error) {

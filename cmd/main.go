@@ -196,11 +196,6 @@ func main() {
 	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
 		refundService := services.NewTicketRefundRequestService(ticketRepo, buyerAuthorization)
 		refundService.SetExecutionProvider(stripeClient, paymentRepo)
-		challengeSender, err := newRefundChallengeSender(context.Background())
-		if err != nil {
-			log.Fatalf("refund guest challenge sender unavailable: %T", err)
-		}
-		refundService.SetGuestChallengeSender(challengeSender)
 		paymentService.SetRefundReconciliationEnabled(true)
 		handler.SetTicketRefundHandler(handlersgrpc.NewTicketRefundHandler(
 			refundService,

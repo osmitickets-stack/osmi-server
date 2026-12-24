@@ -22,11 +22,10 @@ var ErrTicketRefundUnavailable = errors.New("ticket refund request is unavailabl
 // TicketRefundRequestService accepts a ticket-level request. It never invokes
 // Stripe or blocks a credential; those are separate authorized transitions.
 type TicketRefundRequestService struct {
-	tickets         repository.TicketRepository
-	access          *BuyerAuthorizationService
-	provider        TicketRefundProvider
-	reconciler      TicketRefundReconciler
-	challengeSender RefundGuestChallengeSender
+	tickets    repository.TicketRepository
+	access     *BuyerAuthorizationService
+	provider   TicketRefundProvider
+	reconciler TicketRefundReconciler
 }
 
 // TicketRefundProvider is injected so isolated tests cannot call Stripe.

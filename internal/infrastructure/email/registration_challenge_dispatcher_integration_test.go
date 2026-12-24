@@ -50,7 +50,7 @@ func TestRegistrationChallengeWorkerIsolated(t *testing.T) {
 	var marker string
 	var version int
 	var dirty bool
-	if err = pool.QueryRow(ctx, `SELECT (SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1),version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&marker, &version, &dirty); err != nil || marker != "osmi-checkin-isolated-v1" || version != 28 || dirty {
+	if err = pool.QueryRow(ctx, `SELECT (SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1),version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&marker, &version, &dirty); err != nil || marker != "osmi-checkin-isolated-v1" || version != 29 || dirty {
 		t.Fatal("isolated test guard or migration mismatch")
 	}
 	address := "a5-worker-" + uuid.NewString() + "@example.invalid"

@@ -43,8 +43,8 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 	}
 	var version int
 	var dirty bool
-	if err := pool.QueryRow(ctx, `SELECT version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil || version != 28 || dirty {
-		t.Fatal("isolated migration 28 required")
+	if err := pool.QueryRow(ctx, `SELECT version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil || version != 29 || dirty {
+		t.Fatal("isolated migration 29 required")
 	}
 	users := postgres.NewUserRepository(pool)
 	service := services.NewUserService(users, users, nil, security.NewPasswordHasher(), nil, nil)

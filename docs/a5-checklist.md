@@ -1,5 +1,13 @@
 # A5 — Acceso seguro a Mis boletos
 
+**A5.1.25, preparación local PASS.** Migración 29 y despacho durable de
+códigos de invitado por Email Worker. Server persiste la solicitud y ya no
+tiene un emisor SES para reembolsos. Pasaron la prueba focal con detector de
+carreras, registro/feedback SES, monitores offline, base nueva y
+actualizada, restauración sintética y HTTP→Gateway→mTLS→Server→DB→Worker
+con dos procesos y SES simulado. La evidencia está en
+`a5-1-release-gates.md`. Las puertas productivas siguen pendientes.
+
 **Corte final de esta unidad .25:** 24 PASS local / 1 PARCIAL. Dump y restore
 sintéticos del esquema 28 PASS y fixture retirado. Los cinco repositorios
 tienen CI aprobado para sus candidatos documentados; el último commit DB
@@ -310,7 +318,7 @@ has passed. A5.1 remains **IN PROGRESS**.
 | A5.1.22 | PASS local | Reembolso individual por boleto, importes congelados, bloqueo/invalidez selectiva del QR, avisos persistentes, acceso de invitado verificado, resultados financieros inciertos con revisión asignada y auditada, y concurrencia con operaciones de boletos. HTTP→Gateway→mTLS→Server→PostgreSQL aislado, Stripe/SES simulados, Edge y `go test -race` focal PASS. Migraciones 19–26 solo locales; monitor y alarma AWS siguen como gate productivo A5.1.25. |
 | A5.1.23 | PASS local | Respuestas privadas `no-store`, errores de Front/handlers genéricos, QR ausente en listas/transferencias y contacto de checkout limitado a sesión. Registro pendiente con prueba de buzón: API genérica antes de confirmar, sin cuenta anticipada ni rol privilegiado. Worker SES de un solo intento con hash persistido, estados inciertos retenidos y eventos clasificados; pruebas PostgreSQL, HTTP integrado y Edge PASS. Gateway solo confía en proxies configurados y sanea `X-Request-ID` antes de logs; tests de abuso, respuestas, rutas y encabezados PASS. La frontera Nginx, métricas de retos y estado productivo son gates de A5.1.25. |
 | A5.1.24 | PASS local | The 44 local protobuf routes match the inventory. Gateway tests their anonymous boundary and rejects alternate verbs on each public route. The isolated stack denies equivalent payment and management paths by role, and verifies admin-only customer creation, customer/ticket statistics and user list with no unintended DB changes. Legacy user/customer ticket lists, reserve, status/type writes and expiry return 501; disabled transfer returns 503; undeclared ticket-code read returns 404 for buyer and admin. `cmd/main.go` does not register the separate legacy HTTP ticket handler. Deployed ingress/binary review remains a release gate. |
-| A5.1.25 | PARCIAL | CI proporcional de cinco repositorios, build de imágenes, contratos reproducibles, migraciones y restore sintético PASS. Pendiente local: mover al Worker el transporte real del código de recuperación de invitados de reembolso y probarlo sin SES en Server. Preflight, backup real, digests publicados y despliegue requieren autorización independiente. |
+| A5.1.25 | PASS local | Transporte de recuperación por Worker, migración 29, restauración sintética, compilaciones autónomas y pruebas focal e integral PASS. Preflight, respaldo actual, digests publicados, alarmas y despliegue requieren autorización independiente. |
 
 ### A5.1.01/.03/.24: isolated write/financial route matrix (2026-12-12)
 

@@ -70,9 +70,10 @@ func main() {
 	dispatcher := email.NewTicketEmailDispatcher(database.Pool, sender)
 	go dispatchLoop(ctx, outbox, dispatcher)
 	go registrationChallengeLoop(ctx, email.NewRegistrationChallengeDispatcher(database.Pool, sender))
-	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
+	if refundDispatchEnabled() {
 		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),
-			email.NewRefundNoticeDispatcher(database.Pool, sender))
+			email.NewRefundNoticeDispatcher(database.Pool, sender),
+			email.NewRefundGuestDispatcher(database.Pool, sender))
 	}
 	for {
 		if err := receiveEvents(ctx, queue, queueURL, outbox); err != nil {
@@ -82,6 +83,10 @@ func main() {
 			writeHeartbeat(receiveBeat)
 		}
 	}
+}
+
+func refundDispatchEnabled() bool {
+	return os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true"
 }
 
 func registrationChallengeLoop(ctx context.Context, dispatcher *email.RegistrationChallengeDispatcher) {
@@ -112,10 +117,15 @@ func registrationChallengeLoop(ctx context.Context, dispatcher *email.Registrati
 	}
 }
 
-func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dispatcher *email.RefundNoticeDispatcher) {
+func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dispatcher *email.RefundNoticeDispatcher, guest *email.RefundGuestDispatcher) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
+		guestCtx, stopGuest := context.WithTimeout(ctx, 45*time.Second)
+		if err := runRefundGuestCycle(guestCtx, guest); err != nil {
+			log.Printf("refund guest email cycle failed: %T", err)
+		}
+		stopGuest()
 		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		if err := outbox.HoldExpiredLeases(runCtx); err != nil {
 			log.Printf("refund notice lease maintenance failed: %T", err)
@@ -132,6 +142,22 @@ func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dis
 		cancel()
 		<-ticker.C
 	}
+}
+
+func runRefundGuestCycle(ctx context.Context, guest *email.RefundGuestDispatcher) error {
+	if err := guest.HoldExpiredLeases(ctx); err != nil {
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		processed, err := guest.ProcessOne(ctx)
+		if err != nil {
+			return err
+		}
+		if !processed {
+			return nil
+		}
+	}
+	return nil
 }
 
 func newSingleAttemptSESClient(config aws.Config) *sesv2.Client {

@@ -15,16 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The Server sends a challenge once to the original purchase mailbox. It
-// stores only hashes and an opaque SES attempt ID; the email body is transient.
-type RefundGuestChallengeSender interface {
-	SendRefundGuestChallenge(recipient, code string, attemptID uuid.UUID) (string, error)
-}
-
-func (s *TicketRefundRequestService) SetGuestChallengeSender(sender RefundGuestChallengeSender) {
-	s.challengeSender = sender
-}
-
 func randomRefundSecret() (string, error) {
 	var bytes [32]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
@@ -34,10 +24,10 @@ func randomRefundSecret() (string, error) {
 }
 
 // StartGuestAccess deliberately returns the same result for unknown folios,
-// wrong addresses, registered orders and rate-limited requests. It sends only
-// to the original guest checkout address, at most three times per hour.
+// wrong addresses, registered orders and rate-limited requests. It queues
+// recovery for the original guest checkout address, at most three times per hour.
 func (s *TicketRefundRequestService) StartGuestAccess(ctx context.Context, folio, emailAddress string) error {
-	if s == nil || s.tickets == nil || s.challengeSender == nil {
+	if s == nil || s.tickets == nil {
 		return ErrTicketRefundUnavailable
 	}
 	requestUUID, err := uuid.Parse(folio)
@@ -81,8 +71,11 @@ func (s *TicketRefundRequestService) StartGuestAccess(ctx context.Context, folio
 	}
 	var windowAt, updatedAt time.Time
 	var windowCount int
-	if err := tx.QueryRow(ctx, `SELECT challenge_window_at,challenge_window_count,updated_at
-		FROM billing.refund_guest_access WHERE request_id=$1 FOR UPDATE`, requestID).Scan(&windowAt, &windowCount, &updatedAt); err != nil {
+	var inProgress bool
+	if err := tx.QueryRow(ctx, `SELECT challenge_window_at,challenge_window_count,updated_at,
+		COALESCE((challenge_delivery_status='pending' AND challenge_expires_at>now())
+		  OR challenge_delivery_status='sending',false)
+		FROM billing.refund_guest_access WHERE request_id=$1 FOR UPDATE`, requestID).Scan(&windowAt, &windowCount, &updatedAt, &inProgress); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -90,47 +83,17 @@ func (s *TicketRefundRequestService) StartGuestAccess(ctx context.Context, folio
 		windowAt = now
 		windowCount = 0
 	}
-	if windowCount >= 3 || (windowCount > 0 && now.Sub(updatedAt) < time.Minute) {
+	if inProgress || windowCount >= 3 || (windowCount > 0 && now.Sub(updatedAt) < time.Minute) {
 		return nil
 	}
-	code, err := randomRefundSecret()
-	if err != nil {
-		return err
-	}
-	codeHash := sha256.Sum256([]byte(code))
-	attemptID := uuid.New()
-	_, err = tx.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_hash=$2,
-		challenge_attempt_id=$3,challenge_message_id=NULL,challenge_delivery_status='pending',
+	_, err = tx.Exec(ctx, `UPDATE billing.refund_guest_access SET challenge_hash=NULL,
+		challenge_attempt_id=NULL,challenge_message_id=NULL,challenge_send_lease_until=NULL,
+		challenge_recipient_sha256=$4,
+		challenge_delivery_status='pending',
 		challenge_expires_at=now()+interval '15 minutes',challenge_attempts=0,
-		challenge_window_at=$4,challenge_window_count=$5,access_hash=NULL,
+		challenge_window_at=$2,challenge_window_count=$3,access_hash=NULL,
 		access_expires_at=NULL,access_uses=0,updated_at=now() WHERE request_id=$1`,
-		requestID, codeHash[:], attemptID, windowAt, windowCount+1)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	messageID, sendErr := s.challengeSender.SendRefundGuestChallenge(originalEmail, code, attemptID)
-	status := "accepted"
-	if sendErr != nil || messageID == "" {
-		status = "acceptance_unknown"
-		messageID = ""
-	}
-	// A lost DB update still cannot trigger a second automatic send. SES feedback
-	// can recover a missing message ID via the attempt tag.
-	return s.recordGuestChallengeSend(ctx, attemptID, status, messageID)
-}
-
-func (s *TicketRefundRequestService) recordGuestChallengeSend(ctx context.Context, attemptID uuid.UUID, status, messageID string) error {
-	tx, err := s.tickets.BeginTx(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `UPDATE billing.refund_guest_access
-		SET challenge_delivery_status=$2,challenge_message_id=NULLIF($3,'')
-		WHERE challenge_attempt_id=$1 AND challenge_delivery_status='pending'`, attemptID, status, messageID)
+		requestID, windowAt, windowCount+1, hex.EncodeToString(expected[:]))
 	if err != nil {
 		return err
 	}
@@ -158,7 +121,10 @@ func (s *TicketRefundRequestService) VerifyGuestAccess(ctx context.Context, foli
 	var attempts int
 	err = tx.QueryRow(ctx, `SELECT a.request_id,a.challenge_hash,a.challenge_expires_at,a.challenge_attempts
 		FROM billing.refund_guest_access a JOIN billing.refund_requests r ON r.id=a.request_id
-		WHERE r.public_uuid=$1 FOR UPDATE OF a`, requestUUID).Scan(&requestID, &expected, &expires, &attempts)
+		JOIN billing.orders o ON o.id=r.order_id
+		WHERE r.public_uuid=$1 AND o.customer_id IS NULL
+		AND a.challenge_delivery_status IN ('sending','accepted','acceptance_unknown','delayed','delivered')
+		FOR UPDATE OF a`, requestUUID).Scan(&requestID, &expected, &expires, &attempts)
 	if err != nil {
 		return "", ErrTicketRefundUnavailable
 	}

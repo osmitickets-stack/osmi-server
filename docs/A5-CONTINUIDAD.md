@@ -1,5 +1,21 @@
 # OSMI Tickets — continuidad de A5.1
 
+**Estado vigente A5.1.25:** preparación local PASS, 25/25 evidencias
+locales. Se retiró el emisor SES de Server para recuperación de invitados.
+La migración 29 conserva los intentos y permite al Worker persistir el
+hash antes de enviar. Se mantuvieron la caducidad, el ámbito y los límites
+del código. La interrupción tras persistir el intento queda incierta y
+sin reenvío. El feedback tardío se reconoce con el flag apagado.
+
+Pasaron la regresión focal con detector de carreras, registro y eventos
+SES, recorrido integral Gateway (108.608 s), compilación autónoma, seis
+pruebas offline de monitores, migraciones 1→29 y 16→29 y restauración
+sintética. El recorrido integral comprobó un envío simulado con dos
+Workers y cero reenvíos tras reinicio. Ver `a5-1-release-gates.md`.
+Los cinco PR siguen en borrador. Quedan revisión de liberación,
+autorización de merge, digests definitivos y comprobaciones productivas.
+A5-RF sigue siendo obligatorio antes del primer cobro real.
+
 **Resultado final de restauración sintética:** PASS local. La actualización
 16→28 y la instalación 1→28 preservaron los registros sintéticos y produjeron
 el mismo esquema; dump/restauración completa también conservó esquema y
@@ -140,7 +156,7 @@ Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` 
 | A5.1.22 | Parcial | Webhook firmado e idempotencia aislada; límite 4 MiB probado; falta matriz integrada completa. |
 | A5.1.23 | Parcial | No-store y varios errores/logs corregidos; registro aún enumera correo existente. |
 | A5.1.24 | Parcial | Alias de boletos y reserva aislada 501; transferencia apagada 503 en stack local. Faltan equivalentes de escritura/pago. |
-| A5.1.25 | PARCIAL | CI proporcional de cinco repositorios, build de imágenes, contratos reproducibles, migraciones y restore sintético PASS. Pendiente local: mover al Worker el transporte real del código de recuperación de invitados de reembolso y probarlo sin SES en Server. Preflight, backup real, digests publicados y despliegue requieren autorización independiente. |
+| A5.1.25 | PASS local | Transporte de recuperación por Worker, migración 29, restauración, compilación y pruebas aisladas PASS. Revisar los candidatos exactos y obtener autorización de integración y liberación antes de los pasos productivos. |
 
 No hay PASS global de A5.1. Las mejoras adicionales se registran como subítems, sin renumerar: A5.1.16.a precio bajo lock, .16.b límite con tipo repetido, .22.a tamaño de webhook, .23.a caché privada, .04.a QR solo al dueño y .23.b redacción de errores/logs. La existencia de cuenta revelada por registro es A5.1.23.c y sigue abierta.
 

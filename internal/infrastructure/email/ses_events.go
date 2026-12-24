@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/google/uuid"
@@ -181,8 +180,9 @@ func (o *TicketEmailOutbox) recordSESEvent(ctx context.Context, event *SESEvent,
 				return registrationErr
 			}
 		}
-		if audit == nil && os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {
-			_ = tx.Rollback(ctx)
+		// The dispatch flag stops new mail. Feedback for an already dispatched
+		// refund email still has to be recorded after the flag is switched off.
+		if audit == nil {
 			return o.recordRefundNoticeEvent(ctx, event)
 		}
 		return ErrUntrackedSESEvent

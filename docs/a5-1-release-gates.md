@@ -1,13 +1,16 @@
 # A5.1 release gates (WIP; no production authorization)
 
 This document coordinates the five A5.1 repositories. It is a preparation
-record, not an instruction to deploy. A5.1.01–.24 have local PASS evidence in
-`a5-checklist.md`; A5.1.25 and production acceptance remain open.
+record, not an instruction to deploy. The local preparation for A5.1.25
+is verified with the evidence below and in `a5-checklist.md`. Production
+acceptance remains open and requires separate authorization.
 
 ## Verified local evidence and current candidates
 
 The coordinated PRs remain drafts: protobuf #2, DB #4, Server #15, Gateway #5,
-Front #5. No merge or deployment was performed. Candidate revisions:
+Front #5. No merge or deployment was performed. Prior verification
+revisions follow. Use the current draft heads and their check results when
+preparing the approval to merge.
 
 | Repository | Tested code revision | Evidence |
 | --- | --- | --- |
@@ -43,13 +46,61 @@ literal-cast equivalence and the randomized pg_dump restrict key; every
 constraint/value/operator remains compared. The fixture and its anonymous
 Docker volume were removed by container ID after checking its test label.
 
-**Current local blocker:** .25 stays PARTIAL while the real refund guest-code
-transport requires SES credentials in Server. Successful simulated .22 tests
-are retained, but they do not establish compatibility with the existing
-production Worker credential boundary. The next technical unit must move
-that dispatch to the durable Worker path, test uncertain results, expiry and
-guest recovery, and update the affected release artifacts before any flag-on
-request. No change to IAM, IMDS or production is authorized by this document.
+### Refund guest recovery transport
+
+Migration 29 extends the existing refund guest-access row and retains SES
+attempts by ID. Server queues the request with the original recipient hash.
+The Email Worker generates the secret in memory, atomically reserves the
+send and stores its hash, then calls the existing single-attempt SES client.
+An expired send lease moves to `acceptance_unknown` for reconciliation.
+The Worker never returns such an attempt to pending. Explicit requests can
+replace an expired code within the existing limits, and the previous code
+becomes invalid. The 15-minute lifetime starts at request creation.
+
+Changing the flag to false pauses new refund dispatch. SES feedback for a
+previous attempt still uses the same attempt tag and verified envelope.
+An old event changes only its attempt record and affects the current
+challenge only if the attempt ID still matches. Keep the Worker and schema
+that support migration 29 while feedback for those attempts can arrive.
+
+The fixture runs the real Worker cycle in a separate Go test binary. The
+SES SDK sends to a loopback HTTP endpoint with synthetic credentials. This
+entry point is compiled only as a test. The production binary has the
+existing IAM/IMDS setup. The old Server SES adapter was removed.
+
+Migration 29 and transport verification:
+
+- DB fresh 1–29, upgrade 16–29 and logical dump/restore passed in disposable
+  PostgreSQL 18/PostGIS. The restored fixture preserved synthetic rows and
+  equivalent schema. Backup SHA-256
+  `599840fb72f9b13e7d5ba982c492a9e91c32636cdf8375d1fae1415f7a83a8ef`.
+  DB candidate `d7a78b341016ff2dbb4d210c0256a42ba1a2ea8a`.
+- `TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration`
+  passed with the race detector. It checked queue expiry, explicit renewal,
+  lost result after reservation commit, competing Workers, uncertain SES
+  acceptance and no automatic resend, one-folio access, code consumption,
+  and late feedback after dispatch was disabled. The registration Worker and
+  SES feedback regressions passed against schema 29.
+- Gateway `TestA5RegistrationAuthorizationLiveStackIntegration` passed
+  in 108.608 seconds. The HTTP, Gateway, mTLS, Server and DB path queued
+  the request. A disabled Worker left it pending. Two enabled Worker test
+  processes made exactly one simulated SES call and a restarted Worker
+  made none. The buyer consumed the code to recover only that request.
+- The Server and Worker built with `GOWORK=off`. The linked Server had no
+  SES send entry point or EC2 role/metadata function. Server still imports
+  the shared email package for the existing outbox, so a package-level
+  dependency scan alone cannot identify call paths. Six offline monitor
+  tests passed and the isolated aggregate SQL returned four zeros.
+
+To reproduce the integration, use the guarded PostgreSQL/Redis fixtures on
+ports 55440/56379. Build Server `./cmd` with `-tags=a5_isolated_stripe`
+and the Worker harness with `go test -c -o <worker-test-binary> ./cmd/email-worker`.
+Set `OSMI_TEST_DATABASE_URL` to the isolated DSN, `OSMI_A5_REDIS_URL`
+to `127.0.0.1:56379`, the Server/Worker binaries in
+`OSMI_A5_SERVER_BINARY` and `OSMI_A5_WORKER_TEST_BINARY`, and
+`OSMI_A5_FAKE_STRIPE_BINARY=1`. From Gateway, run
+`GOWORK=off go test ./internal/server -run '^TestA5RegistrationAuthorizationLiveStackIntegration$' -count=1 -timeout 5m`.
+The guard requires schema 29 clean and `psql` on PATH.
 
 These are source/build validations. They do not provide a production GHCR
 manifest digest, current AWS state, a fresh external production backup, an
@@ -97,10 +148,12 @@ must check production-specific constraints before migration 17.
 ## Authorized change gates (each gate must pass before the next)
 
 1. Apply only the pending additive DB up migrations from the verified live
-   version through 28, once each, with the immutable migration image. No seed,
+   version through 29, once each, with the immutable migration image. No seed,
    force or down. Require `dirty=false` and expected tables/indexes after
    each step. Review migration 17 guest profiles, 18 checkout idempotency,
-   19–26 refund/pricing, 27–28 registration before execution. Keep refunds,
+   19–26 refund/pricing, 27–28 registration, and 29 refund guest delivery.
+   Verify the attempt ledger, queue and lease indexes, and case-insensitive
+   identity constraints before opening traffic. Keep refunds,
    proposed commissions and transfer disabled by default.
 2. Deploy Server and Gateway in a coordinated maintenance window using only
    approved immutable digests. Verify mTLS, role/session/rate and checkout
@@ -114,24 +167,29 @@ must check production-specific constraints before migration 17.
    `--no-deps --pull never --wait`, not the general deploy workflow. Confirm
    registration loop heartbeat, SES/SQS processing health and A1/A3 metrics.
 4. Install the reviewed A5 registration aggregate monitor update only after
-   migration 28 and Worker health. Preserve its old hash/file. Validate the
+   migration 29 and Worker health. Preserve its old hash/file. Validate the
    CloudFormation change set against the expected single new registration
    alarm and existing A2 resources; stop on any extra resource change or SNS
    subscription mutation. Do not create a duplicate subscription.
-5. When the refund flag is separately approved for activation, install the
-   independent refund review monitor/timer and one alarm. Validate a separate
-   change set and SNS routing. A stopped refund timer must alarm. Do not
-   activate refunds merely because their code or migrations are present.
-   The default Server refund guest-code adapter is an SES sender, whereas
-   the production IMDS/IAM guard intentionally isolates SES credentials to
-   Email Worker. Before enabling `OSMI_TICKET_REFUNDS_ENABLED`, resolve that
-   transport compatibility through the approved Worker boundary; do not grant
-   Server new SES/IMDS access or claim that flag-on production is already
-   validated. The current A5.1 release keeps the flag off.
+5. When refund activation is separately approved, prepare the independent
+   refund review monitor and timer, verify its aggregate SQL after migration
+   29, and review a change set containing only the two refund alarms
+   (`osmi-refund-review-open` and `osmi-refund-guest-email-attention`).
+   Confirm current metrics and the existing SNS routes before activation.
+   The first alarm also detects missing monitor data. The second tracks
+   recently stalled, rejected and uncertain guest messages. Its response is
+   to check recent aggregate counts and reconcile existing attempts. A
+   buyer may request a new code within the limits when the previous code
+   expires. Never redrive an uncertain code send.
+6. Both Compose overrides default `OSMI_TICKET_REFUNDS_ENABLED` to false.
+   Verify resolved flags agree without displaying secrets. When separately
+   authorized, deploy and verify the compatible Worker before opening the
+   Server refund routes. Keep the existing IAM/IMDS boundary and verify
+   container health and monitor publication. Run no real test charge or refund.
 
 ## Post-change acceptance
 
-- Confirm API and Worker health, DB version 28 clean, no unexpected checkout,
+- Confirm API and Worker health, DB version 29 clean, no unexpected checkout,
   payment, ticket, inventory or QR count changes, and expected status counts.
 - Verify allowed and denied roles through synthetic or read-only checks that
   do not charge, email, refund, check in, or change production records.
@@ -157,6 +215,12 @@ financial, inventory, ticket or account writes would be lost; otherwise use
 an audited forward repair. Never use an automatic `down` or restore over live
 data. A rollback that reopens the known ownership/QR defects is unacceptable;
 maintain access mitigation until a corrected image is ready.
+
+If guest dispatch needs to stop, disable dispatch and the Server refund
+routes in a coordinated update. Keep the Worker build that recognizes
+migration 29 and leave the attempt ledger in place. Check pending work,
+expired send leases and SES feedback before restoring service. Migration 29
+refuses downgrade when a challenge is outstanding or an attempt exists.
 
 ## Launch boundary
 

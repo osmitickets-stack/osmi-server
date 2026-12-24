@@ -1,5 +1,18 @@
 # A5.1.22 — Reembolsos vinculados a boletos (diseño en curso)
 
+**Actualización de liberación A5.1.25.** El Worker genera el código de
+recuperación del invitado y usa SES con los permisos existentes. Server
+guarda una solicitud pendiente asociada al folio y al hash del correo de
+compra. La migración 29 conserva los intentos y el estado incierto.
+El código dura 15 minutos desde su solicitud, solo se consume una vez
+y entrega acceso limitado a un reembolso. Si vence antes de llegar, el
+comprador puede solicitar otro mediante la respuesta genérica y los
+límites de siempre. La configuración inicial del flag sigue en false.
+La segunda alarma del monitor de reembolsos identifica entregas de
+códigos que requieren atención y comparte el tema SNS existente. Ver
+`a5-1-release-gates.md` para las pruebas y las comprobaciones previas a
+la activación.
+
 **Cierre local de la implementación:** PASS local con migraciones 19–26 únicamente en PostgreSQL aislado. La reclamación de una excepción externa asigna responsabilidad individual a un administrador activo, conserva cada cambio en `billing.refund_review_assignments` y no toca dinero ni boletos. La asociación definitiva continúa por otra operación: exige IDs públicos elegidos explícitamente, comprobación del pago/pedido, precio congelado exacto, lectura de éxito del proveedor y administrador aún autorizado y asignado. El importe por sí solo nunca elige un boleto; cuando dos boletos tienen el mismo importe, la selección y justificación humana siguen siendo indispensables y auditadas. Un resultado pendiente o discordante no revoca ni libera QR. Una revocación de rol convierte el caso en no asignado para la métrica y permite toma de responsabilidad por otro administrador; los casos abiertos conservan su plazo original. La alerta y el monitor preparados localmente **deben instalarse y comprobarse durante A5.1.25**, con autorización productiva independiente, antes de activar los reembolsos. Las tarifas comerciales siguen apagadas. No se afirma que Stripe real ni AWS estén ya probados en producción.
 
 **Alerta preparada sin instalar:** `deploy/refund_review_metrics.py` consulta solo `billing.refund_review_alert_counts` y publica abiertos, vencidos y sin asignar en el namespace IAM ya permitido. Un fallo de lectura nunca publica cero. El timer y servicio propuestos son independientes del monitor A2; `deploy/refund-review-alarms.yaml` define una sola alarma de casos abiertos con datos faltantes como breaching y usa el tema SNS existente, sin crear suscripción. Dos pruebas offline PASS. En la liberación A5.1.25 se debe validar la plantilla, el cambio exacto, la instalación del timer, la publicación de métricas y la ruta SNS; EC2 apagada también dejará datos faltantes. No activar la alarma antes del monitor. La plantilla no se desplegó. La ruta de invitado cruzó el stack aislado y la lectura administrativa verificada resolvió un éxito tardío; todavía falta la regresión HTTP de resolución vinculada y asignar una persona a excepciones externas. No declarar .22 PASS local hasta cerrar esas condiciones.

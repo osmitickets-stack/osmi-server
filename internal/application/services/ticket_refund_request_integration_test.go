@@ -22,16 +22,23 @@ import (
 type isolatedRefundNoticeSender struct{ calls int }
 
 type isolatedGuestChallengeSender struct {
+	mu              sync.Mutex
 	calls           int
+	uncertain       bool
 	recipient, code string
 	attempt         uuid.UUID
 }
 
 func (s *isolatedGuestChallengeSender) SendRefundGuestChallenge(recipient, code string, attempt uuid.UUID) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls++
 	s.recipient = recipient
 	s.code = code
 	s.attempt = attempt
+	if s.uncertain {
+		return "", context.DeadlineExceeded
+	}
 	return "ses-isolated-guest", nil
 }
 
@@ -650,18 +657,83 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 		t.Fatalf("expired checkout proof retained access: %v", err)
 	}
 	challenge := &isolatedGuestChallengeSender{}
-	request.SetGuestChallengeSender(challenge)
+	guestDispatcher := email.NewRefundGuestDispatcher(pool, challenge)
 	if err := request.StartGuestAccess(ctx, uuid.NewString(), buyerEmail); err != nil {
 		t.Fatal(err)
 	}
 	if err := request.StartGuestAccess(ctx, folio, "other@example.invalid"); err != nil {
 		t.Fatal(err)
 	}
-	if challenge.calls != 0 {
-		t.Fatal("unknown or wrong mailbox triggered a challenge")
+	if processed, err := guestDispatcher.ProcessOne(ctx); err != nil || processed || challenge.calls != 0 {
+		t.Fatalf("unknown or wrong mailbox queued a challenge: %v", err)
 	}
 	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
 		t.Fatal(err)
+	}
+	var pending bool
+	if err := pool.QueryRow(ctx, `SELECT challenge_delivery_status='pending' AND challenge_hash IS NULL
+		AND challenge_attempt_id IS NULL FROM billing.refund_guest_access WHERE request_id=$1`, requestID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("Server did not persist a pending request without a code: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access
+		SET challenge_expires_at=now()-interval '1 second', updated_at=now()-interval '2 minutes'
+		WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if processed, err := guestDispatcher.ProcessOne(ctx); err != nil || processed || challenge.calls != 0 {
+		t.Fatalf("offline Worker sent a code after queue expiry: %v", err)
+	}
+	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a killed process after its durable reservation commit and before
+	// any SES result. An expired sending lease can only become uncertain.
+	crashedAttempt := uuid.New()
+	crashedCode := strings.Repeat("c", 43)
+	crashedDigest := sha256.Sum256([]byte(crashedCode))
+	if _, err := pool.Exec(ctx, `WITH crashed AS (
+		UPDATE billing.refund_guest_access SET challenge_hash=$2,challenge_attempt_id=$3,
+		  challenge_delivery_status='sending',challenge_send_lease_until=now()-interval '1 second'
+		WHERE request_id=$1 RETURNING request_id,challenge_recipient_sha256
+	) INSERT INTO billing.refund_guest_send_attempts(id,request_id,recipient_sha256,status)
+	  SELECT $3,request_id,challenge_recipient_sha256,'sending' FROM crashed`,
+		requestID, crashedDigest[:], crashedAttempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := guestDispatcher.HoldExpiredLeases(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT a.challenge_delivery_status=s.status
+		AND s.status='acceptance_unknown' AND a.challenge_send_lease_until IS NULL
+		FROM billing.refund_guest_access a JOIN billing.refund_guest_send_attempts s ON s.id=a.challenge_attempt_id
+		WHERE a.request_id=$1`, requestID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("killed Worker's committed attempt was not retained as uncertain: %v", err)
+	}
+	if processed, err := guestDispatcher.ProcessOne(ctx); err != nil || processed || challenge.calls != 0 {
+		t.Fatalf("restart resent a committed attempt: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access
+		SET challenge_window_at=now()-interval '1 hour',updated_at=now()-interval '2 minutes' WHERE request_id=$1`, requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request.VerifyGuestAccess(ctx, folio, crashedCode); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("a superseded attempt still granted access")
+	}
+	workerResults := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			worker := email.NewRefundGuestDispatcher(pool, challenge)
+			_, err := worker.ProcessOne(ctx)
+			workerResults <- err
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-workerResults; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if challenge.calls != 1 || challenge.recipient != buyerEmail || len(challenge.code) != 43 || challenge.attempt == uuid.Nil {
 		t.Fatal("guest challenge did not use the original purchase channel")
@@ -726,6 +798,7 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	if _, err := request.GetWithGuestToken(ctx, folio, "", token); !errors.Is(err, ErrTicketRefundUnavailable) {
 		t.Fatal("exhausted guest token retained access")
 	}
+	oldAttempt, oldCode := challenge.attempt, challenge.code
 	for i := 0; i < 3; i++ {
 		if _, err := pool.Exec(ctx, `UPDATE billing.refund_guest_access SET updated_at=now()-interval '2 minutes' WHERE request_id=$1`, requestID); err != nil {
 			t.Fatal(err)
@@ -733,11 +806,37 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 		if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil {
 			t.Fatal(err)
 		}
+		challenge.uncertain = i == 0
+		if _, err := guestDispatcher.ProcessOne(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := pool.QueryRow(ctx, `SELECT challenge_delivery_status FROM billing.refund_guest_access
+				WHERE request_id=$1`, requestID).Scan(&challengeDelivery); err != nil || challengeDelivery != "acceptance_unknown" {
+				t.Fatalf("uncertain send was not retained: %v", err)
+			}
+			if processed, err := guestDispatcher.ProcessOne(ctx); err != nil || processed || challenge.calls != 2 {
+				t.Fatalf("worker retried an uncertain send: %v", err)
+			}
+		}
 	}
 	if challenge.calls != 3 {
 		t.Fatalf("hourly challenge cap failed: sends=%d", challenge.calls)
 	}
-	for i := 0; i < 5; i++ {
+	if _, err := request.VerifyGuestAccess(ctx, folio, oldCode); !errors.Is(err, ErrTicketRefundUnavailable) {
+		t.Fatal("previous code survived a new request")
+	}
+	challengeFeedback.AttemptID = oldAttempt
+	t.Setenv("OSMI_TICKET_REFUNDS_ENABLED", "false")
+	if err := email.NewTicketEmailOutbox(pool).RecordSESEvent(ctx, challengeFeedback); err != nil {
+		t.Fatalf("late feedback for superseded send while flag is off: %v", err)
+	}
+	t.Setenv("OSMI_TICKET_REFUNDS_ENABLED", "true")
+	if err := pool.QueryRow(ctx, `SELECT challenge_delivery_status FROM billing.refund_guest_access
+		WHERE request_id=$1`, requestID).Scan(&challengeDelivery); err != nil || challengeDelivery != "accepted" {
+		t.Fatalf("late feedback altered the current attempt: %v", err)
+	}
+	for i := 0; i < 4; i++ {
 		if _, err := request.VerifyGuestAccess(ctx, folio, strings.Repeat("z", 43)); !errors.Is(err, ErrTicketRefundUnavailable) {
 			t.Fatal("wrong challenge accepted")
 		}
@@ -761,5 +860,8 @@ func TestGuestTicketRefundRequestUsesPrivateProofAndExactPriceIntegration(t *tes
 	}
 	if err := request.StartGuestAccess(ctx, folio, buyerEmail); err != nil || challenge.calls != 3 {
 		t.Fatalf("suppressed guest mailbox was emailed again: calls=%d err=%v", challenge.calls, err)
+	}
+	if processed, err := guestDispatcher.ProcessOne(ctx); err != nil || processed {
+		t.Fatalf("suppressed mailbox queued more work: %v", err)
 	}
 }

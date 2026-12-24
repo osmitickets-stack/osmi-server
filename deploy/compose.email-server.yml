@@ -1,3 +1,5 @@
 services:
   server:
     image: "${OSMI_EMAIL_IMAGE:?set a verified ghcr.io digest}"
+    environment:
+      OSMI_TICKET_REFUNDS_ENABLED: "${OSMI_TICKET_REFUNDS_ENABLED:-false}"

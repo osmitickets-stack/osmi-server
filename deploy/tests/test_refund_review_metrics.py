@@ -18,13 +18,13 @@ class RefundReviewMonitorTests(unittest.TestCase):
 
         def read(args):
             calls.append(args)
-            return "3|2|1"
+            return "3|2|1|4"
 
-        self.assertEqual(metrics.collect(read), (3, 2, 1))
+        self.assertEqual(metrics.collect(read), (3, 2, 1, 4))
         self.assertEqual({item["MetricName"]: item["Value"] for item in
-                          metrics.metric_data((3, 2, 1))},
+                          metrics.metric_data((3, 2, 1, 4))},
                          {"RefundReviewOpenCases": 3, "RefundReviewOverdueCases": 2,
-                          "RefundReviewUnassignedCases": 1})
+                          "RefundReviewUnassignedCases": 1, "RefundGuestEmailNeedsAttention": 4})
         self.assertEqual(len(calls), 1)
         self.assertIn("PGOPTIONS=-c statement_timeout=3000", calls[0])
         self.assertNotIn("customer_email", repr(calls))
@@ -33,7 +33,7 @@ class RefundReviewMonitorTests(unittest.TestCase):
     def test_read_failure_cannot_publish_false_zero(self):
         self.assertIsNone(metrics.collect(lambda _: (_ for _ in ()).throw(
             subprocess.TimeoutExpired("docker", 10))))
-        for malformed in ("", "0|0", "bad|0|0", "1|2|0", "-1|0|0"):
+        for malformed in ("", "0|0", "bad|0|0|0", "1|2|0|0", "-1|0|0|0", "0|0|0|bad"):
             self.assertIsNone(metrics.collect(lambda _, value=malformed: value))
 
 

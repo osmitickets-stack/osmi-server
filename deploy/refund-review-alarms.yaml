@@ -24,3 +24,22 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref ExistingAlarmTopicArn]
       OKActions: [!Ref ExistingAlarmTopicArn]
+  RefundGuestEmailAttentionAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osmi-refund-guest-email-attention
+      AlarmDescription: Recent guest refund recovery emails have stalled or need delivery review.
+      Namespace: OSMI/TransactionalEmail
+      MetricName: RefundGuestEmailNeedsAttention
+      Dimensions:
+        - Name: Service
+          Value: refund-review
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref ExistingAlarmTopicArn]
+      OKActions: [!Ref ExistingAlarmTopicArn]

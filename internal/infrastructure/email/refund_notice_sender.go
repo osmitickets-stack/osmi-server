@@ -27,7 +27,7 @@ func (s *SESClient) SendRefundGuestChallenge(recipient, code string, attemptID u
 		return "", sendFailure(SendDefinitive, "challenge_content_invalid")
 	}
 	return s.sendRefundSimple(recipient, "OSMI: acceso temporal a tu devolución",
-		fmt.Sprintf("Tu código de acceso temporal es: %s\nExpira en 15 minutos. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
+		fmt.Sprintf("Tu código de acceso temporal es: %s\nCaduca 15 minutos después de solicitarlo. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
 }
 
 func (s *SESClient) SendCustomerRegistrationChallenge(recipient, code string, attemptID uuid.UUID) (string, error) {

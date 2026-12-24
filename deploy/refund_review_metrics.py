@@ -13,7 +13,15 @@ from typing import Callable
 
 NAMESPACE = "OSMI/TransactionalEmail"  # existing restricted PutMetricData policy
 DIMENSIONS = [{"Name": "Service", "Value": "refund-review"}]
-COUNTS_SQL = "SELECT open_cases,overdue_cases,unassigned_cases FROM billing.refund_review_alert_counts"
+COUNTS_SQL = """
+SELECT open_cases, overdue_cases, unassigned_cases,
+       (SELECT count(*) FROM billing.refund_guest_access
+        WHERE (challenge_delivery_status='sending' AND challenge_send_lease_until<=now())
+           OR (updated_at>now()-interval '1 hour' AND challenge_expires_at IS NOT NULL
+               AND (challenge_delivery_status IN ('acceptance_unknown','bounced','complained','rejected')
+                    OR (challenge_delivery_status='pending' AND updated_at<now()-interval '2 minutes'))))
+FROM billing.refund_review_alert_counts
+"""
 
 
 def run_command(args: list[str]) -> str:
@@ -24,13 +32,13 @@ def run_command(args: list[str]) -> str:
     return result.stdout.strip()
 
 
-def collect(run: Callable[[list[str]], str] = run_command) -> tuple[int, int, int] | None:
+def collect(run: Callable[[list[str]], str] = run_command) -> tuple[int, int, int, int] | None:
     try:
         raw = run(["docker", "exec", "-e", "PGOPTIONS=-c statement_timeout=3000",
                    "osmi-postgres", "psql", "-X", "-w", "-U", "osmi", "-d", "osmidb",
                    "-At", "-F", "|", "-c", COUNTS_SQL])
         parts = raw.split("|")
-        if len(parts) != 3 or not all(part.isascii() and part.isdecimal() for part in parts):
+        if len(parts) != 4 or not all(part.isascii() and part.isdecimal() for part in parts):
             return None
         values = tuple(int(part) for part in parts)
         if values[1] > values[0] or values[2] > values[0]:
@@ -40,10 +48,11 @@ def collect(run: Callable[[list[str]], str] = run_command) -> tuple[int, int, in
         return None
 
 
-def metric_data(counts: tuple[int, int, int]) -> list[dict]:
+def metric_data(counts: tuple[int, int, int, int]) -> list[dict]:
     return [{"MetricName": name, "Dimensions": DIMENSIONS, "Value": value, "Unit": "Count"}
             for name, value in zip(("RefundReviewOpenCases", "RefundReviewOverdueCases",
-                                    "RefundReviewUnassignedCases"), counts)]
+                                    "RefundReviewUnassignedCases",
+                                    "RefundGuestEmailNeedsAttention"), counts)]
 
 
 def main() -> int:

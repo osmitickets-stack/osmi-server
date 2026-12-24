@@ -32,8 +32,8 @@ func TestRegistrationSESEventIsolated(t *testing.T) {
 	var version int
 	var dirty bool
 	if err = pool.QueryRow(ctx, `SELECT current_database(),(SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1),
-		(SELECT version FROM public.schema_migrations LIMIT 1),(SELECT dirty FROM public.schema_migrations LIMIT 1)`).Scan(&database, &marker, &version, &dirty); err != nil || database != "osmidb_test" || marker != "osmi-checkin-isolated-v1" || version != 28 || dirty {
-		t.Fatal("refusing database without A5 test guard and migration 28")
+		(SELECT version FROM public.schema_migrations LIMIT 1),(SELECT dirty FROM public.schema_migrations LIMIT 1)`).Scan(&database, &marker, &version, &dirty); err != nil || database != "osmidb_test" || marker != "osmi-checkin-isolated-v1" || version != 29 || dirty {
+		t.Fatal("refusing database without A5 test guard and migration 29")
 	}
 	address := "a5-ses-" + uuid.NewString() + "@example.invalid"
 	attempt := uuid.New()

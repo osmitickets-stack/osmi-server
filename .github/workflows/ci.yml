@@ -68,7 +68,7 @@ jobs:
         run: go test ./... -count=1 -race -coverprofile=coverage.out
 
       - name: Test email alarm monitor
-        run: python3 -B -m unittest discover -s deploy/tests -p test_email_alert_metrics.py
+        run: python3 -B -m unittest discover -s deploy/tests
 
       - name: Build release image without publishing
         run: docker build --tag osmi-server:ci .
