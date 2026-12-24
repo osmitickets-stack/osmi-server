@@ -1,5 +1,52 @@
 # OSMI Tickets — continuidad de A5.1
 
+**Resultado final de restauración sintética:** PASS local. La actualización
+16→28 y la instalación 1→28 preservaron los registros sintéticos y produjeron
+el mismo esquema; dump/restauración completa también conservó esquema y
+registros. La primera comparación falló por casts equivalentes que PG18
+reescribe al restaurar; se normalizó solo esa forma de literals varchar→text,
+sin eliminar restricciones del comparador. El contenedor/volumen temporal
+identificados se retiraron. DB WIP `302138990ec237e81f79885d24a1d6b6f0b07735`
+quedó respaldado; comprobar su nuevo CI. Los cinco CI anteriores están PASS,
+incluyendo imagen Server/Gateway y build/lint/test Front. .25 permanece
+PARCIAL por el transporte real de códigos de recuperación de reembolsos.
+**Siguiente unidad exacta:** persistir solicitud de código de invitado para
+que solo Email Worker genere/despache el secreto, conservar la idempotencia
+y el control de resultados inciertos, y probar el recorrido de recuperación
+con proveedor simulado bajo la frontera Server sin credenciales SES.
+
+**Corte actual A5.1.25:** siguen **24 PASS local / 1 PARCIAL (.25)**. Los cinco
+PR permanecen borrador: protobuf #2, DB #4, Server #15, Gateway #5, Front #5.
+Protobuf tiene CI reproducible PASS (2350baff), DB fresh/upgrade PASS (2dbf84fb),
+Front TypeScript/lint/22 tests/build CI PASS (e75d9e4d), Server tests/Worker e
+imagen CI PASS (2850f9a2), Gateway tests e imagen CI PASS (80e1fae3). Los SHA
+completos y run IDs están en `a5-1-release-gates.md`.
+
+Correcciones de esta unidad: generación comprobada en temporal con versiones
+fijas; nuevo CI de DB desde cero y esquema 16 con datos sintéticos; CI Front
+funcional; efectos asíncronos cancelables y storage compatible con hidratación;
+mensajes de organizador redactados y tipos `unknown`; Dockerfile Server ahora
+compila `./cmd` completo y Gateway excluye archivos privados del contexto.
+No se relajaron reglas de lint: cero errores y cero warnings de dependencias
+de hooks; quedan 69 advertencias no bloqueantes. Seis recorridos Edge en serie
+y 22 pruebas de helpers PASS; el ensayo paralelo anterior falló por el lock
+compartido `.next/dev`, no se contó como aprobado. Las compilaciones Linux de
+Server/Worker/Gateway con GOWORK=off PASS y el proveedor simulado queda excluido.
+
+**Bloqueo de activación encontrado:** el adaptador real de recuperación de
+invitado de reembolso en `cmd/refund_challenge_sender.go` usa SES desde Server.
+Esto no es compatible con la frontera IAM/IMDS que reserva SES a Email Worker.
+No habilitar `OSMI_TICKET_REFUNDS_ENABLED` ni dar permisos SES al Server como
+solución. Falta adaptar ese transporte al Worker y probar su persistencia,
+resultado incierto y recuperación de invitado antes de autorizar flag-on.
+El flujo sigue apagado; no se reescribió esta parte apresuradamente ni se
+declaró resuelto el riesgo. .25 conserva PARCIAL por esta compatibilidad y por
+la revisión final de evidencias. A5-RF sigue independiente.
+
+No hubo merge, despliegue, migración productiva, pago, correo real ni cambio
+de AWS/Vercel. La prueba adicional de dump/restauración sintética y su CI se
+deben registrar con su resultado final antes de concluir esta unidad.
+
 **CI siguiente de Server #15:** formato, módulos y vet superaron sus gates;
 `go test ./... -race` falló en `TestValidateEventReadOnly` porque el repositorio
 simulado de la prueba no implementaba la nueva consulta read-only
@@ -93,7 +140,7 @@ Los workflows GitHub inspeccionados solo publican imágenes con `push` a `main` 
 | A5.1.22 | Parcial | Webhook firmado e idempotencia aislada; límite 4 MiB probado; falta matriz integrada completa. |
 | A5.1.23 | Parcial | No-store y varios errores/logs corregidos; registro aún enumera correo existente. |
 | A5.1.24 | Parcial | Alias de boletos y reserva aislada 501; transferencia apagada 503 en stack local. Faltan equivalentes de escritura/pago. |
-| A5.1.25 | Parcial | Parche temprano planteado, sin PR, CI de commits finales, digests ni preflight productivo. |
+| A5.1.25 | PARCIAL | CI proporcional de cinco repositorios, build de imágenes, contratos reproducibles, migraciones y restore sintético PASS. Pendiente local: mover al Worker el transporte real del código de recuperación de invitados de reembolso y probarlo sin SES en Server. Preflight, backup real, digests publicados y despliegue requieren autorización independiente. |
 
 No hay PASS global de A5.1. Las mejoras adicionales se registran como subítems, sin renumerar: A5.1.16.a precio bajo lock, .16.b límite con tipo repetido, .22.a tamaño de webhook, .23.a caché privada, .04.a QR solo al dueño y .23.b redacción de errores/logs. La existencia de cuenta revelada por registro es A5.1.23.c y sigue abierta.
 
@@ -267,6 +314,11 @@ La matriz integrada del Gateway se amplió con un pedido histórico **pendiente*
 **Regresión adicional de la solicitud:** la misma prueba aislada confirma que una prueba privada caducada se rechaza y que el hold producido por `BeginProcessing` bloquea el check-in real del repositorio. PASS; no hay operación de Stripe. El historial de la solicitud sigue en WIP.
 
 ## MEJORAS PENDIENTES PARA DESPUÉS DE A5.7
+
+El Front conserva 69 advertencias de lint (declaraciones sin uso, recomendaciones
+de imágenes y similares), sin errores ni dependencias de hooks omitidas.
+Su limpieza puede esperar: no es una autorización para desactivar reglas ni
+una razón para modificar las funciones aprobadas. Prioridad baja/media, Front.
 
 | Mejora | Problema que resolvería | Por qué puede esperar | Componente | Prioridad futura |
 | --- | --- | --- | --- | --- |

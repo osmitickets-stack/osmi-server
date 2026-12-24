@@ -1,5 +1,19 @@
 # A5.1 closure matrix — local WIP (2026-12-14)
 
+**Cierre de la unidad de evidencia .25:** restore sintético PASS; CI de los
+cinco candidatos documentados PASS. .25 sigue PARCIAL por el adaptador SES
+del código de recuperación de invitado que aún reside en Server y debe usar
+el Worker. No es una comprobación productiva aplazada: es compatibilidad
+local pendiente de resolver y probar antes de activar reembolsos. Los otros
+24 controles conservan sus evidencias locales; no hay despliegue aprobado.
+
+**Corte actual .25:** 24 PASS local / 1 PARCIAL. CI de los cinco repositorios
+ahora tiene evidencia propia; contratos reproducibles, compilaciones Linux,
+imagen Server/Gateway, build Front y DB fresh/upgrade PASS. Ver runbook para
+los SHA/run IDs. .25 no se cierra mientras falte resolver la compatibilidad
+del envío de recuperación de invitados de reembolso con el Worker IAM/IMDS,
+y registrar la prueba adicional de restauración y la revisión final.
+
 **A5.1.25 checkpoint:** el contrato protobuf ahora está fijado por SHA en
 Server y Gateway y ambos compilaron con `GOWORK=off`. Monitor de registro y
 octava alarma preparados y validados solamente en aislamiento. Ver
@@ -43,7 +57,7 @@ Current count (2026-12-17): **22 PASS local, 3 Partial (.22, .23, .25), 0 Implem
 | A5.1.22 | PASS local | Solicitud por boleto, importes congelados, Stripe simulado, avisos persistentes, invitado verificado, bloqueo y revocación selectiva de QR, revisión de resultados inciertos, asignación individual auditada y concurrencia administrativa/boletos PASS. HTTP→Gateway→mTLS→Server→PostgreSQL 18/PostGIS, Edge, protobuf, TypeScript y `go test -race` focal PASS; migraciones 19–26 solo en base aislada, fixture limpio. | Ninguna condición local pendiente del flujo actual. | Conservar regresiones focales y controles de flag apagado. | Alto si el contrato o las guardas se modifican sin revisión. | Cinco repos; DB 19–26; proveedor/SES simulados. | A5.1.25 debe validar e instalar monitor, timer y alarma CloudWatch/SNS, verificar Stripe real y respaldos con autorización separada antes de activar el flujo. |
 | A5.1.23 | PASS local | Generic Front/API errors, private no-store, QR omitted in lists, contact confined to tab session. Registration waits for mailbox proof and returns the same pre-verification response for existing/new addresses. Only Email Worker sends a one-time code after persisting its hash and attempt; uncertain SES acceptance is held. Isolated PostgreSQL/SES, HTTP→Gateway→mTLS→Server→DB, Edge, TypeScript, rate-limit/proxy and log-ID tests PASS. | None for the original local privacy control. | Keep focused regressions; coordinate migrations 27/28, Server, Worker, Gateway and Front in A5.1.25. | High if registration is exposed before Worker/DB are ready or proxy trust is configured broadly. | Five repos; DB 27/28; Worker IAM remains unchanged. | Read-only Nginx peer/header and deployed log/cache verification, registration backlog/unknown alarm and health, authorized rollout. |
 | A5.1.24 | PASS local | Earlier 44 routes/aliases retained PASS. Six refund routes have Gateway allowlist/no-store tests plus integrated rejected GET variants, staff/organizer/admin role gates and a separate feature-disabled Server returning 503. | None for current route inventory; retest if another route is added. | Retain integrated and unit route regressions. | High if a new alias or method becomes public. | Proto, Gateway, Server, DB 22. | Confirm deployed ingress and route contract after authorization. |
-| A5.1.25 | Partial | Critical deployed revisions known; .22/.23 now PASS local; migrations 27/28 and coordinated Server/Worker/Gateway/Front contract identified. | Review complete diffs/dependencies, PRs and cross-repo CI, immutable digests, backups, registration backlog/unknown monitor and alarm, exact ingress proxy boundary, deployment and safe reversal. | Prepare coordinated PR/runbook; no merge/deploy. | High until deployed. | All five repos; DB 17–28 according to verified production baseline. | Authorized production preflight, deployment and verification required. |
+| A5.1.25 | Partial | Five-repo CI, standalone contracts, Linux builds, image builds, Front lint/type/build/browser and PG18 fresh/upgrade/restore PASS; exact candidates in release gates. | Refund guest-code transport must use Worker without Server SES credentials. | Durable dispatch and isolated recovery regression; preserve uncertain-send behavior. | Blocking before refund activation/release approval. | Server/Worker/DB/Front; production IAM boundary unchanged. | Independent live preflight, verified external backup, immutable digests, migration/change-set review and authorized deployment. |
 
 **A5.1.22 evidence update, 2026-12-18:** a read-only Stripe adapter inspection and ticket-level external success resolution passed against a fake provider and PostgreSQL 18/PostGIS. Two simultaneous administrators produced one allocation; pending/wrong amount/unknown/transferred/repeated cases were refused, and the unselected ticket retained check-in eligibility. Focused `go test -race` completed PASS after the initial Windows compile. Gateway anonymous denial, TypeScript and Edge with a simulated API passed. This does not close .22: notices, guest recovery after proof expiry, linked failed/unknown refund resolution with named owner/alert, and remaining check-in/transfer/provider concurrency are still missing. Count remains **22 PASS local, 3 Partial (.22/.23/.25)**. The flag and proposed commissions remain disabled.
 

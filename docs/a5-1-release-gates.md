@@ -4,6 +4,60 @@ This document coordinates the five A5.1 repositories. It is a preparation
 record, not an instruction to deploy. A5.1.01–.24 have local PASS evidence in
 `a5-checklist.md`; A5.1.25 and production acceptance remain open.
 
+## Verified local evidence and current candidates
+
+The coordinated PRs remain drafts: protobuf #2, DB #4, Server #15, Gateway #5,
+Front #5. No merge or deployment was performed. Candidate revisions:
+
+| Repository | Tested code revision | Evidence |
+| --- | --- | --- |
+| protobuf | `2350baff027dfaf5385a6d13c88ec7276e419c0e` | Contract CI 51471832093 PASS: fixed protoc 32.1, Go generator 1.36.11, gRPC generator 1.6.2, Gateway generator 2.28.0; generated Go files reproduce without overwrite; independent module vet/test. |
+| DB | `302138990ec237e81f79885d24a1d6b6f0b07735` | Earlier CI 51471848411 PASS for fresh/upgrade; new local regression adds logical dump/restore PASS. Fresh 1–28 and upgrade from 16 to 28 in networkless PG18/PostGIS; synthetic user/guest rows retained; final/restored schemas equal; exact disposable container removed. Historical migrations unchanged. Final CI of this revision must be checked. |
+| Front | `e75d9e4d1e49a7d2471a4064d1828ab14437c76f` | CI 51473645555 PASS: locked install, TypeScript, lint, 22 functional tests and production build. Six loopback Edge regressions also PASS locally (registration, checkout tabs, Stripe return, admin, organizer, refunds). |
+| Server | `2850f9a2873af9ddf34469240a0ec497423516ec` | Linux Server/Worker standalone build PASS; normal build excludes isolated Stripe files. CI 51473763314 PASS including actual image build after correcting Dockerfile to compile complete `./cmd`; A3 CI 51473763300 PASS. |
+| Gateway | `80e1fae3aa636e93e68e2de858f76d713cfb8ebf` | Linux standalone build PASS; CI 51473992933 PASS including actual image build. Private runtime files excluded from Docker context. |
+
+Server and Gateway pin protobuf `f9802713714b51bbc47ee72721cf70f0c1a928a2`;
+the later protobuf revision above only adds verification/CI and leaves the
+contract unchanged. Both consumers build with `GOWORK=off`. The earlier
+full-stack synthetic evidence in the checklist remains valid for this
+unchanged contract; the release must preserve it or rerun affected tests.
+
+Front lint has zero errors and 69 warnings (unused declarations, image/perf
+and similar legacy advice); there are no hook-dependency warnings. Follow-up
+cleanup belongs after A5.7 and must not silently disable lint checks.
+
+Reproduction: protobuf `pwsh -File scripts/verify-generation.ps1` with the
+fixed tools on PATH; DB `python -B tests/verify_a5_migrations.py` against local
+Docker; Front `npx tsc --noEmit`, `npm run lint`, `npm run test:auth`,
+`npm run build`. Run browser files sequentially with
+`node --test --test-concurrency=1 tests/customer-registration-browser.test.mjs tests/refund-browser.test.mjs tests/organizer-panel-browser.test.mjs tests/admin-role-gate.test.mjs tests/success-return-browser.test.mjs tests/checkout-browser.test.mjs`.
+Parallel browser runs share `.next/dev` and failed on its lock; serial execution
+passed all six. Do not disable the real Gateway limits or change firewall rules.
+
+The synthetic logical backup restored successfully with SHA-256
+`c672600e226a09841d06e0061d8a852b8e8892ed89eeb6ab58702cfbe0482aeb`.
+An initial byte comparison failed because PG18 deparsed varchar-array casts
+element by element after restore. The checker now normalizes only that exact
+literal-cast equivalence and the randomized pg_dump restrict key; every
+constraint/value/operator remains compared. The fixture and its anonymous
+Docker volume were removed by container ID after checking its test label.
+
+**Current local blocker:** .25 stays PARTIAL while the real refund guest-code
+transport requires SES credentials in Server. Successful simulated .22 tests
+are retained, but they do not establish compatibility with the existing
+production Worker credential boundary. The next technical unit must move
+that dispatch to the durable Worker path, test uncertain results, expiry and
+guest recovery, and update the affected release artifacts before any flag-on
+request. No change to IAM, IMDS or production is authorized by this document.
+
+These are source/build validations. They do not provide a production GHCR
+manifest digest, current AWS state, a fresh external production backup, an
+authorized migration, active alarms or a working deployed UI. Those remain
+unexecuted gates below. The previous-schema fixture is synthetic and does not
+prove compatibility with every possible production row; restore/preflight
+must check production-specific constraints before migration 17.
+
 ## Source and artifact gates
 
 1. Review the full PR diff of `osmi-protobuf`, `osmi-db`, `osmi-server`,
@@ -68,6 +122,12 @@ record, not an instruction to deploy. A5.1.01–.24 have local PASS evidence in
    independent refund review monitor/timer and one alarm. Validate a separate
    change set and SNS routing. A stopped refund timer must alarm. Do not
    activate refunds merely because their code or migrations are present.
+   The default Server refund guest-code adapter is an SES sender, whereas
+   the production IMDS/IAM guard intentionally isolates SES credentials to
+   Email Worker. Before enabling `OSMI_TICKET_REFUNDS_ENABLED`, resolve that
+   transport compatibility through the approved Worker boundary; do not grant
+   Server new SES/IMDS access or claim that flag-on production is already
+   validated. The current A5.1 release keeps the flag off.
 
 ## Post-change acceptance
 

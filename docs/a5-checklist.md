@@ -1,5 +1,27 @@
 # A5 — Acceso seguro a Mis boletos
 
+**Corte final de esta unidad .25:** 24 PASS local / 1 PARCIAL. Dump y restore
+sintéticos del esquema 28 PASS y fixture retirado. Los cinco repositorios
+tienen CI aprobado para sus candidatos documentados; el último commit DB
+añade la prueba de restore y requiere confirmar su CI. Falta resolver el
+transporte de recuperación de invitados de reembolso por Worker, sin dar
+credenciales SES al Server; ese riesgo sí impide cerrar la compatibilidad de
+liberación .25. Se conservan los PASS de comportamiento .22 con transporte
+simulado. El preflight, backup externo actual, digests publicados y recursos
+productivos siguen sin ejecutar y requieren autorización independiente.
+
+**Estado vigente A5.1.25: 24 PASS local / 1 PARCIAL.** Los cinco repositorios
+ya tienen CI propio aprobado para los candidatos listados en
+`a5-1-release-gates.md`; Server/Gateway incluyen construcción de imagen sin
+publicación. Front: lint sin errores, TypeScript, 22 tests funcionales, seis
+tests Edge secuenciales y build PASS. DB fresh 1–28 y upgrade 16–28 PASS.
+Protobuf reproduce los tres Go generados y compila independientemente.
+Hay un bloqueo explícito antes de activar reembolsos: el envío de código de
+invitado real aún usa SES desde Server y debe pasar por el Worker para
+respetar IAM/IMDS. No activar el flag ni otorgar permisos como atajo. La
+restauración sintética adicional y su evidencia final siguen en revisión.
+No se modificó producción ni se inició A5.2.
+
 **A5.1.25, preparación local en curso:** Server y Gateway fijan el commit
 `f9802713714b` de protobuf en `go.mod`, y ambos compilan sin `go.work`
 (`GOWORK=off GOPROXY=off go test ./... -run '^$' -count=1`). Las cuatro
@@ -288,7 +310,7 @@ has passed. A5.1 remains **IN PROGRESS**.
 | A5.1.22 | PASS local | Reembolso individual por boleto, importes congelados, bloqueo/invalidez selectiva del QR, avisos persistentes, acceso de invitado verificado, resultados financieros inciertos con revisión asignada y auditada, y concurrencia con operaciones de boletos. HTTP→Gateway→mTLS→Server→PostgreSQL aislado, Stripe/SES simulados, Edge y `go test -race` focal PASS. Migraciones 19–26 solo locales; monitor y alarma AWS siguen como gate productivo A5.1.25. |
 | A5.1.23 | PASS local | Respuestas privadas `no-store`, errores de Front/handlers genéricos, QR ausente en listas/transferencias y contacto de checkout limitado a sesión. Registro pendiente con prueba de buzón: API genérica antes de confirmar, sin cuenta anticipada ni rol privilegiado. Worker SES de un solo intento con hash persistido, estados inciertos retenidos y eventos clasificados; pruebas PostgreSQL, HTTP integrado y Edge PASS. Gateway solo confía en proxies configurados y sanea `X-Request-ID` antes de logs; tests de abuso, respuestas, rutas y encabezados PASS. La frontera Nginx, métricas de retos y estado productivo son gates de A5.1.25. |
 | A5.1.24 | PASS local | The 44 local protobuf routes match the inventory. Gateway tests their anonymous boundary and rejects alternate verbs on each public route. The isolated stack denies equivalent payment and management paths by role, and verifies admin-only customer creation, customer/ticket statistics and user list with no unintended DB changes. Legacy user/customer ticket lists, reserve, status/type writes and expiry return 501; disabled transfer returns 503; undeclared ticket-code read returns 404 for buyer and admin. `cmd/main.go` does not register the separate legacy HTTP ticket handler. Deployed ingress/binary review remains a release gate. |
-| A5.1.25 | Parcial | Los 24 controles anteriores tienen PASS local. Protobuf fijado por commit exacto en Server y Gateway; compilación de todos los paquetes con `GOWORK=off` PASS. Faltan PR/CI final, monitor y alarma, digests, preflight real, respaldos y liberación autorizada con reversión. Ningún cambio A5.1 está en producción. |
+| A5.1.25 | PARCIAL | CI proporcional de cinco repositorios, build de imágenes, contratos reproducibles, migraciones y restore sintético PASS. Pendiente local: mover al Worker el transporte real del código de recuperación de invitados de reembolso y probarlo sin SES en Server. Preflight, backup real, digests publicados y despliegue requieren autorización independiente. |
 
 ### A5.1.01/.03/.24: isolated write/financial route matrix (2026-12-12)
 
