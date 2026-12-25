@@ -10,7 +10,10 @@ func TestJWTTokenTypes(t *testing.T) {
 		issue func(string) (string, error)
 		want  string
 	}{
-		{"access", service.GenerateAccessToken, "access"},
+		{"access", func(id string) (string, error) {
+			token, _, err := service.GenerateAccessToken(id)
+			return token, err
+		}, "access"},
 		{"refresh", service.GenerateRefreshToken, "refresh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

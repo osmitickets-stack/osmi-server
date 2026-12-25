@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	pb "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
@@ -59,7 +60,7 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 		}
 	}
 	password := "a5-isolated-only-password"
-	for i := 0; i < 2; i++ {
+	for i, role := range []string{"staff", "admin"} {
 		email := fmt.Sprintf("a5-registered-%d-%d@example.invalid", time.Now().UnixNano(), i)
 		hash := sha256.Sum256([]byte(email))
 		t.Cleanup(func() {
@@ -70,8 +71,12 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 			_, _ = pool.Exec(cleanup, `DELETE FROM auth.customer_registration_challenges WHERE email=$1`, email)
 			_, _ = pool.Exec(cleanup, `DELETE FROM auth.customer_registration_send_attempts WHERE recipient_sha256=$1`, hex.EncodeToString(hash[:]))
 		})
+		var guestID int64
+		if err := pool.QueryRow(ctx, `INSERT INTO crm.customers(full_name,email) VALUES ('Same Buyer Name',$1) RETURNING id`, email).Scan(&guestID); err != nil {
+			t.Fatal(err)
+		}
 		response, err := handler.CreateUser(ctx, &pb.CreateUserRequest{
-			Name: "Same Buyer Name", Email: email, Password: password, Role: "staff",
+			Name: "Same Buyer Name", Email: email, Password: password, Role: role,
 		})
 		if err != nil || response.GetStatus() != "verification_required" || response.GetUserId() != "" {
 			t.Fatalf("public registration failed or escalated: response=%v err=%v", response, err)
@@ -97,6 +102,21 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 		`, email).Scan(&userID, &profileUserID, &isStaff, &isSuperuser, &tickets)
 		if err != nil || userID != profileUserID || isStaff || isSuperuser || tickets != 0 {
 			t.Fatalf("registered buyer has wrong profile, role or empty state: %v", err)
+		}
+		var stillGuest bool
+		if err := pool.QueryRow(ctx, `SELECT user_id IS NULL FROM crm.customers WHERE id=$1`, guestID).Scan(&stillGuest); err != nil || !stillGuest {
+			t.Fatal("registration reassigned a guest profile")
+		}
+		login, err := handler.Login(ctx, &pb.LoginRequest{Email: email, Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := jwt.MapClaims{}
+		_, err = jwt.ParseWithClaims(login.GetToken(), claims, func(*jwt.Token) (any, error) {
+			return []byte("unused-test-secret"), nil
+		}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
+		if err != nil || claims["role"] != "customer" || claims["is_staff"] != false || claims["is_superuser"] != false || claims["user_id"] != response.GetUserId() {
+			t.Fatal("login did not issue the persisted customer identity")
 		}
 		auth, err := services.NewUserService(users, users, nil, security.NewPasswordHasher(), nil, nil).Authenticate(ctx, email, password)
 		if err != nil || auth.Role != "customer" || auth.PublicID != response.GetUserId() {
@@ -126,7 +146,7 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 			t.Fatalf("case variant created %d accounts", got)
 		}
 	}
-	for _, mode := range []string{"expired", "concurrent", "guess_limit"} {
+	for _, mode := range []string{"expired", "concurrent", "guess_limit", "profile_write_rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			email := fmt.Sprintf("a5-%s-%d@example.invalid", mode, time.Now().UnixNano())
 			hash := sha256.Sum256([]byte(email))
@@ -143,6 +163,28 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 			}
 			prepareCode(email)
 			switch mode {
+			case "profile_write_rollback":
+				// Force the registered-profile index to reject the profile insert
+				// after the new auth user was inserted in the same transaction.
+				blocker := "blocker-" + email
+				var blockerID int64
+				if err := pool.QueryRow(ctx, `INSERT INTO auth.users(email,password_hash) VALUES ($1,'isolated-fixture') RETURNING id`, blocker).Scan(&blockerID); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_, _ = pool.Exec(context.Background(), `DELETE FROM crm.customers WHERE user_id=$1`, blockerID)
+					_, _ = pool.Exec(context.Background(), `DELETE FROM auth.users WHERE id=$1`, blockerID)
+				})
+				if _, err := pool.Exec(ctx, `INSERT INTO crm.customers(user_id,full_name,email) VALUES ($1,'Synthetic Conflict',$2)`, blockerID, email); err != nil {
+					t.Fatal(err)
+				}
+				if response, err := handler.ConfirmCustomerRegistration(ctx, &pb.ConfirmCustomerRegistrationRequest{Email: email, Code: code}); err == nil || response != nil {
+					t.Fatal("registration succeeded without a writable customer profile")
+				}
+				var unchanged bool
+				if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM crm.customers WHERE user_id=$1 AND email=$2)`, blockerID, email).Scan(&unchanged); err != nil || !unchanged {
+					t.Fatal("failed registration modified the existing profile")
+				}
 			case "expired":
 				if _, err := pool.Exec(ctx, `UPDATE auth.customer_registration_challenges SET expires_at=now()-interval '1 second' WHERE email=$1`, email); err != nil {
 					t.Fatal(err)

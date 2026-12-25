@@ -1,5 +1,11 @@
 # OSMI Tickets — continuidad de A5.1
 
+**A5.2 PASS local (11/11):** la rama `wip/a5-2-registro-perfiles` se basa en los
+cinco candidatos de A5.1 listados en [a5-2-closure.md](a5-2-closure.md).
+Ese documento mantiene la numeración, las pruebas reproducibles y el
+procedimiento de auditoría de cuentas. Producción y la integración de los
+cinco borradores de A5.1 requieren autorización independiente.
+
 **Estado vigente A5.1.25:** preparación local PASS, 25/25 evidencias
 locales. Se retiró el emisor SES de Server para recuperación de invitados.
 La migración 29 conserva los intentos y permite al Worker persistir el

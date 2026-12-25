@@ -551,7 +551,7 @@ func (r *UserRepository) UpdateLastLogin(ctx context.Context, userID int64, ipAd
 	cmdTag, err := r.db.Exec(ctx, `
 		UPDATE auth.users 
 		SET last_login_at = NOW(),
-			last_login_ip = $1,
+			last_login_ip = COALESCE(NULLIF($1, '')::inet, last_login_ip),
 			last_active_at = NOW(),
 			failed_login_attempts = 0,
 			updated_at = NOW()

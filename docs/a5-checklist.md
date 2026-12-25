@@ -1,5 +1,9 @@
 # A5 — Acceso seguro a Mis boletos
 
+La matriz activa de A5.2 conserva los once controles originales en
+[a5-2-closure.md](a5-2-closure.md). La matriz de A5.1 se conserva como evidencia
+de la etapa previa y de sus puertas de liberación.
+
 **A5.1.25, preparación local PASS.** Migración 29 y despacho durable de
 códigos de invitado por Email Worker. Server persiste la solicitud y ya no
 tiene un emisor SES para reembolsos. Pasaron la prueba focal con detector de
@@ -57,7 +61,7 @@ PASS. Production changes require separate authorization.
 | Stage | Status | Evidence required before moving on |
 | --- | --- | --- |
 | A5.1 Security of data and endpoints | IN PROGRESS | Route and method inventory; verified ownership and role checks in Server; negative and concurrency tests; deployed revision comparison |
-| A5.2 Accounts and permissions | PENDING | Registration regression, existing account audit, role escalation tests |
+| A5.2 Accounts and permissions | PASS LOCAL (11/11) | See `a5-2-closure.md` for the evidence and the authorization gate for the production accounts audit. |
 | A5.3 My tickets panel | PENDING | Paid ticket list and individual QR read without state mutation |
 | A5.4 Guest recovery | PENDING | One-time proof, expiry, rate limits, no enumeration or automatic ownership transfer |
 | A5.5 Wrong email and claims | PENDING | Support identity procedure and verified support channel |

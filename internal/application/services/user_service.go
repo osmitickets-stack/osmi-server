@@ -137,6 +137,7 @@ type AuthResponse struct {
 	PublicID    string
 	Email       string
 	Username    *string
+	DisplayName string
 	Role        string
 	IsStaff     bool
 	IsSuperuser bool
@@ -168,15 +169,10 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	}
 
 	if !s.hasher.VerifyPassword(user.PasswordHash, password) {
-		user.FailedLoginAttempts++
-		user.UpdatedAt = time.Now()
-		_ = s.userRepo.Update(ctx, user)
+		_ = s.userRepo.IncrementFailedAttempts(ctx, user.ID)
 		return nil, errors.New("invalid credentials")
 	}
 
-	user.FailedLoginAttempts = 0
-	user.UpdatedAt = time.Now()
-	_ = s.userRepo.Update(ctx, user)
 	_ = s.userRepo.UpdateLastLogin(ctx, user.ID, "")
 
 	role := "customer"
@@ -190,6 +186,7 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 		PublicID:    user.PublicID,
 		Email:       user.Email,
 		Username:    user.Username,
+		DisplayName: user.GetDisplayName(),
 		Role:        role,
 		IsStaff:     user.IsStaff,
 		IsSuperuser: user.IsSuperuser,
@@ -292,7 +289,7 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 	}
 
 	claims, err := s.jwtService.ValidateToken(token)
-	if err != nil {
+	if err != nil || claims.TokenType != "access" {
 		return errors.New("invalid token")
 	}
 
@@ -321,13 +318,11 @@ func (s *UserService) RefreshToken(ctx context.Context, oldToken string) (string
 		return "", time.Time{}, errors.New("invalid refresh token")
 	}
 
-	expiresAt := time.Now().Add(24 * time.Hour)
-	newToken, err := s.jwtService.GenerateAccessToken(claims.UserID)
-	if err != nil {
-		return "", time.Time{}, err
+	user, err := s.userRepo.GetByPublicID(ctx, claims.UserID)
+	if err != nil || user == nil || !user.CanLogin() {
+		return "", time.Time{}, errors.New("account unavailable")
 	}
-
-	return newToken, expiresAt, nil
+	return s.jwtService.GenerateAccessToken(claims.UserID)
 }
 
 func (s *UserService) LogoutAll(ctx context.Context, userID int64) error {

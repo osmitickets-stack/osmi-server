@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	userdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/user"
 	"github.com/osmitickets-stack/osmi-server/internal/api/helpers"
@@ -124,7 +125,7 @@ func (h *UserHandler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*o
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
 		Status:    userStatus,
-		Name:      helpers.SafeStringPtr(user.Username),
+		Name:      user.GetDisplayName(),
 		Email:     user.Email,
 		Role:      roleName,
 		CreatedAt: timestamppb.New(user.CreatedAt),
@@ -164,7 +165,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *osmi.UpdateUserReques
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
 		Status:    "active",
-		Name:      helpers.SafeStringPtr(user.Username),
+		Name:      user.GetDisplayName(),
 		Email:     user.Email,
 		Role:      roleName,
 		CreatedAt: timestamppb.New(user.CreatedAt),
@@ -197,6 +198,7 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 
 	expiresAt := time.Now().Add(24 * time.Hour)
 	claims := jwt.MapClaims{
+		"jti":          uuid.NewString(),
 		"user_id":      user.PublicID,
 		"token_type":   "access",
 		"email":        user.Email,
@@ -213,18 +215,13 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 		return nil, status.Error(codes.Internal, "failed to generate token")
 	}
 
-	name := ""
-	if user.Username != nil {
-		name = *user.Username
-	}
-
 	return &osmi.LoginResponse{
 		Token:     tokenString,
 		ExpiresAt: timestamppb.New(expiresAt),
 		User: &osmi.UserResponse{
 			UserId:    user.PublicID,
 			Status:    "active",
-			Name:      name,
+			Name:      user.DisplayName,
 			Email:     user.Email,
 			Role:      user.Role,
 			CreatedAt: timestamppb.New(user.CreatedAt),
@@ -234,11 +231,16 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 
 // Logout cierra la sesión de un usuario
 func (h *UserHandler) Logout(ctx context.Context, req *osmi.LogoutRequest) (*osmi.Empty, error) {
-	if req.Token == "" {
+	if req.GetToken() == "" {
 		return nil, status.Error(codes.InvalidArgument, "token is required")
 	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	authorization := md.Get("authorization")
+	if len(authorization) != 1 || authorization[0] != "Bearer "+req.GetToken() {
+		return nil, status.Error(codes.PermissionDenied, "current session required")
+	}
 
-	err := h.userService.Logout(ctx, req.Token)
+	err := h.userService.Logout(ctx, req.GetToken())
 	if err != nil {
 		return nil, status.Error(codes.Internal, "logout unavailable")
 	}

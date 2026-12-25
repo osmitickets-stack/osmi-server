@@ -4,13 +4,25 @@ import (
 	"context"
 	"testing"
 
+	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
 )
 
+type refreshUserRepository struct {
+	repository.UserRepository
+	user *entities.User
+}
+
+func (r refreshUserRepository) GetByPublicID(context.Context, string) (*entities.User, error) {
+	return r.user, nil
+}
+
 func TestRefreshTokenRequiresRefreshCredential(t *testing.T) {
 	jwtService := security.NewJWTService("a5-isolated-refresh-test-secret")
-	service := &UserService{jwtService: jwtService}
-	access, err := jwtService.GenerateAccessToken("a5-synthetic-user")
+	user := &entities.User{IsActive: true}
+	service := &UserService{jwtService: jwtService, userRepo: refreshUserRepository{user: user}}
+	access, _, err := jwtService.GenerateAccessToken("a5-synthetic-user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,19 +33,23 @@ func TestRefreshTokenRequiresRefreshCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newAccess, _, err := service.RefreshToken(context.Background(), refresh)
+	newAccess, expiry, err := service.RefreshToken(context.Background(), refresh)
 	if err != nil || newAccess == "" {
 		t.Fatalf("synthetic refresh credential failed: %v", err)
 	}
 	claims, err := jwtService.ValidateToken(newAccess)
-	if err != nil || claims.TokenType != "access" {
+	if err != nil || claims.TokenType != "access" || claims.ID == "" || !expiry.Equal(claims.ExpiresAt.Time) || newAccess == access {
 		t.Fatal("refresh did not issue an access credential")
+	}
+	user.IsActive = false
+	if token, _, err := service.RefreshToken(context.Background(), refresh); err == nil || token != "" {
+		t.Fatal("inactive user renewed their session")
 	}
 }
 
 func TestLogoutWithoutRevocationStoreFailsCleanly(t *testing.T) {
 	jwtService := security.NewJWTService("a5-isolated-logout-test-secret")
-	access, err := jwtService.GenerateAccessToken("a5-synthetic-user")
+	access, _, err := jwtService.GenerateAccessToken("a5-synthetic-user")
 	if err != nil {
 		t.Fatal(err)
 	}
