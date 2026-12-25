@@ -1,5 +1,10 @@
 # A5 — Acceso seguro a Mis boletos
 
+**A5.3 PASS local (10/10).** El historial de pedidos pagados y el detalle
+privado se comprobaron con Edge y PostgreSQL aislado, sin consumir boletos.
+Ver [a5-3-closure.md](a5-3-closure.md) para los criterios, las pruebas y los
+requisitos de liberación.
+
 La matriz activa de A5.2 conserva los once controles originales en
 [a5-2-closure.md](a5-2-closure.md). La matriz de A5.1 se conserva como evidencia
 de la etapa previa y de sus puertas de liberación.
@@ -62,7 +67,7 @@ PASS. Production changes require separate authorization.
 | --- | --- | --- |
 | A5.1 Security of data and endpoints | IN PROGRESS | Route and method inventory; verified ownership and role checks in Server; negative and concurrency tests; deployed revision comparison |
 | A5.2 Accounts and permissions | PASS LOCAL (11/11) | See `a5-2-closure.md` for the evidence and the authorization gate for the production accounts audit. |
-| A5.3 My tickets panel | PENDING | Paid ticket list and individual QR read without state mutation |
+| A5.3 My tickets panel | PASS LOCAL (10/10) | See `a5-3-closure.md` for the evidence and the production release gates. |
 | A5.4 Guest recovery | PENDING | One-time proof, expiry, rate limits, no enumeration or automatic ownership transfer |
 | A5.5 Wrong email and claims | PENDING | Support identity procedure and verified support channel |
 | A5.6 Integrated tests | PENDING | Browser, Gateway, Server and isolated PostgreSQL flows including concurrency |

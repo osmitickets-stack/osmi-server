@@ -54,9 +54,16 @@ type Ticket struct {
 	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
 
-	EventName    string `json:"event_name,omitempty"`
-	Location     string `json:"location,omitempty"`
-	CategoryName string `json:"category_name,omitempty"`
+	EventName          string     `json:"event_name,omitempty"`
+	Location           string     `json:"location,omitempty"`
+	CategoryName       string     `json:"category_name,omitempty"`
+	TicketTypeName     string     `json:"ticket_type_name,omitempty"`
+	EventStartsAt      *time.Time `json:"event_starts_at,omitempty"`
+	EventTimezone      string     `json:"event_timezone,omitempty"`
+	HolderName         string     `json:"-"`
+	PaidHistory        bool       `json:"-"`
+	RefundHeld         bool       `json:"-"`
+	OrderPaymentStatus string     `json:"-"`
 }
 
 // Métodos de utilidad para Ticket

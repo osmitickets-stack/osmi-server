@@ -543,6 +543,7 @@ func (s *TicketService) ListTickets(ctx context.Context, filter *ticketdto.Ticke
 	}
 
 	if filter != nil {
+		repoFilter.PaidHistoryOnly = filter.PaidHistoryOnly
 		if filter.EventPublicID != "" {
 			event, err := s.eventRepo.GetByPublicID(ctx, filter.EventPublicID)
 			if errors.Is(err, repository.ErrEventNotFound) {

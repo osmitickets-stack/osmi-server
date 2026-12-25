@@ -1,5 +1,12 @@
 # OSMI Tickets — continuidad de A5.1
 
+**A5.3 PASS local (10/10).** [a5-3-closure.md](a5-3-closure.md) documenta
+la dependencia de los cinco candidatos de A5.2 y la evidencia de paginación,
+propiedad, fecha del evento, QR, transferencias y consulta sin consumo.
+La integración y las verificaciones productivas requieren autorización
+independiente. El flujo general de recuperación de invitados corresponde
+a A5.4.
+
 **A5.2 PASS local (11/11):** la rama `wip/a5-2-registro-perfiles` se basa en los
 cinco candidatos de A5.1 listados en [a5-2-closure.md](a5-2-closure.md).
 Ese documento mantiene la numeración, las pruebas reproducibles y el

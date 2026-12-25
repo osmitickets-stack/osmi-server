@@ -14,6 +14,8 @@ import (
 	"github.com/osmitickets-stack/osmi-server/internal/api/helpers"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/enums"
+	"github.com/osmitickets-stack/osmi-server/internal/infrastructure/qr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -293,15 +295,30 @@ func (h *TicketHandler) GetTicket(ctx context.Context, req *osmi.GetTicketReques
 		return nil, status.Error(codes.NotFound, "record not found")
 	}
 	_, ownerErr := h.buyerAccess.RequireTicketOwner(ctx, ticket)
-	if ownerErr != nil {
+	owner := ownerErr == nil && ticket.PaidHistory
+	if !owner {
 		if adminErr := h.buyerAccess.RequireSuperuser(ctx); adminErr != nil {
+			if ownerErr == nil {
+				return nil, status.Error(codes.NotFound, "record not found")
+			}
 			return nil, privateAccessError(ownerErr)
 		}
 	}
 
 	response := h.ticketToProto(ticket)
-	if ownerErr == nil && ticket.QRCodeData != nil && (ticket.Status == "sold" || ticket.Status == "checked_in") {
+	if !owner {
+		return response, nil
+	}
+	response.CustomerName = ticket.HolderName
+	if ticket.Status == "sold" && ticket.CheckedInAt == nil && !ticket.RefundHeld &&
+		(ticket.OrderPaymentStatus == "paid" || ticket.OrderPaymentStatus == "partially_refunded") &&
+		ticket.QRCodeData != nil && *ticket.QRCodeData != "" {
+		image, err := qr.GenerateQRBase64(*ticket.QRCodeData)
+		if err != nil {
+			return nil, status.Error(codes.Internal, "ticket image unavailable")
+		}
 		response.QrCredential = *ticket.QRCodeData
+		response.QrPngBase64 = image
 	}
 	return response, nil
 }
@@ -312,10 +329,11 @@ func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRe
 		return nil, status.Error(codes.Internal, "authorization unavailable")
 	}
 	filter := &ticketdto.TicketFilter{
-		EventPublicID: req.EventId,
-		Status:        req.Status,
-		DateFrom:      req.DateFrom,
-		DateTo:        req.DateTo,
+		PaidHistoryOnly: true,
+		EventPublicID:   req.EventId,
+		Status:          req.Status,
+		DateFrom:        req.DateFrom,
+		DateTo:          req.DateTo,
 	}
 
 	pagination := commondto.Pagination{
@@ -327,6 +345,12 @@ func (h *TicketHandler) ListTickets(ctx context.Context, req *osmi.ListTicketsRe
 	}
 	if pagination.PageSize <= 0 {
 		pagination.PageSize = 20
+	}
+	if pagination.PageSize > 100 {
+		pagination.PageSize = 100
+	}
+	if req.Status != "" && !enums.TicketStatus(req.Status).IsValid() {
+		return nil, status.Error(codes.InvalidArgument, "invalid ticket status")
 	}
 	customerID, err := h.buyerAccess.CurrentCustomerID(ctx)
 	if err != nil {
@@ -424,20 +448,24 @@ func (h *TicketHandler) ticketToProto(ticket *entities.Ticket) *osmi.TicketRespo
 		QrCodeUrl: "",
 		EventName: ticket.EventName,
 		EventDate: func() string {
-			if ticket.SoldAt != nil {
-				return ticket.SoldAt.Format(time.RFC3339)
+			if ticket.EventStartsAt != nil {
+				return ticket.EventStartsAt.Format(time.RFC3339Nano)
 			}
-			return ticket.CreatedAt.Format(time.RFC3339)
+			return ""
 		}(),
-		Location:      ticket.Location,
-		Price:         ticket.FinalPrice,
-		CategoryName:  ticket.CategoryName,
-		SeatNumber:    "",
-		CustomerName:  "",
-		CustomerEmail: "",
-		UserName:      "",
-		CreatedAt:     timestamppb.New(ticket.CreatedAt),
-		UsedAt:        helpers.SafeTimePtr(ticket.CheckedInAt),
+		Location:       ticket.Location,
+		Price:          ticket.FinalPrice,
+		CategoryName:   ticket.CategoryName,
+		SeatNumber:     "",
+		CustomerName:   "",
+		CustomerEmail:  "",
+		UserName:       "",
+		CreatedAt:      timestamppb.New(ticket.CreatedAt),
+		UsedAt:         helpers.SafeTimePtr(ticket.CheckedInAt),
+		TicketTypeName: ticket.TicketTypeName,
+		EventTimezone:  ticket.EventTimezone,
+		AccessOnHold:   ticket.RefundHeld,
+		Currency:       ticket.Currency,
 	}
 }
 

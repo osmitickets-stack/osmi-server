@@ -14,12 +14,13 @@ import (
 // TicketFilter encapsula TODOS los criterios de búsqueda para tickets
 type TicketFilter struct {
 	// Filtros por ID
-	IDs          []int64
-	PublicIDs    []string
-	EventID      *int64
-	TicketTypeID *int64
-	CustomerID   *int64
-	OrderID      *int64
+	IDs             []int64
+	PublicIDs       []string
+	EventID         *int64
+	TicketTypeID    *int64
+	CustomerID      *int64
+	OrderID         *int64
+	PaidHistoryOnly bool
 
 	// Filtros por código/estado
 	Code   *string

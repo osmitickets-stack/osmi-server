@@ -62,6 +62,9 @@ func (r *TicketRepository) handleError(err error, context string) error {
 
 // Find busca tickets según los criterios del filtro (CON JOINS)
 func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFilter) ([]*entities.Ticket, int64, error) {
+	const buyerHistory = `t.status IN ('sold','checked_in','cancelled','refunded') AND EXISTS (
+	    SELECT 1 FROM billing.orders history_order WHERE history_order.id = t.order_id
+	      AND history_order.payment_status IN ('paid','partially_refunded','refunded'))`
 	baseQuery := `
     SELECT 
         t.id, t.public_uuid, t.ticket_type_id, t.event_id, t.customer_id, t.order_id,
@@ -75,11 +78,17 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
         t.created_at, t.updated_at,
         COALESCE(e.name, '') as event_name,
         COALESCE(e.venue_name, '') as location,
-        COALESCE(c.name, '') as category_name
+        COALESCE(c.name, '') as category_name,
+        COALESCE(tt.name, ''), e.starts_at, COALESCE(e.timezone, ''),
+        COALESCE(holder.full_name, ''), COALESCE((` + buyerHistory + `), false),
+        EXISTS(SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id = t.id),
+        COALESCE(o.payment_status, '')
     FROM ticketing.tickets t
-    LEFT JOIN ticketing.events e ON t.event_id = e.id   -- 🔥 CORREGIDO: e.id, no e.public_uuid
+    LEFT JOIN ticketing.events e ON t.event_id = e.id
     LEFT JOIN ticketing.ticket_types tt ON t.ticket_type_id = tt.id
-    LEFT JOIN ticketing.categories c ON c.event_id = e.public_uuid
+    LEFT JOIN ticketing.categories c ON c.id = e.primary_category_id
+    LEFT JOIN crm.customers holder ON holder.id = t.customer_id
+    LEFT JOIN billing.orders o ON o.id = t.order_id
     WHERE 1=1
 
 `
@@ -90,6 +99,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 
 	// Aplicar filtros
 	if filter != nil {
+		if filter.PaidHistoryOnly {
+			conditions = append(conditions, buyerHistory)
+		}
 		// Filtro por IDs
 		if len(filter.IDs) > 0 {
 			conditions = append(conditions, fmt.Sprintf("t.id = ANY(@id_%d)", argPos))
@@ -249,7 +261,7 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			}
 		}
 
-		baseQuery += fmt.Sprintf(" ORDER BY t.%s %s", sortBy, sortOrder)
+		baseQuery += fmt.Sprintf(" ORDER BY t.%s %s, t.id %s", sortBy, sortOrder, sortOrder)
 
 		// Paginación
 		if filter.Limit > 0 {
@@ -262,7 +274,7 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			args["offset"] = filter.Offset
 		}
 	} else {
-		baseQuery += " ORDER BY t.created_at DESC LIMIT 20"
+		baseQuery += " ORDER BY t.created_at DESC, t.id DESC LIMIT 20"
 	}
 
 	// Ejecutar query
@@ -282,7 +294,6 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 		var checkedInAt, reservedAt, reservationExpiresAt, soldAt, cancelledAt, refundedAt, lastValidatedAt *time.Time
 		var transferredFrom *int64
 		var transferToken *string
-		var eventName, location, categoryName string
 
 		err = rows.Scan(
 			&ticket.ID, &ticket.PublicID, &ticket.TicketTypeID, &ticket.EventID, &ticket.CustomerID, &ticket.OrderID,
@@ -294,7 +305,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			&ticket.ValidationCount, &lastValidatedAt,
 			&soldAt, &cancelledAt, &refundedAt,
 			&ticket.CreatedAt, &ticket.UpdatedAt,
-			&eventName, &location, &categoryName,
+			&ticket.EventName, &ticket.Location, &ticket.CategoryName,
+			&ticket.TicketTypeName, &ticket.EventStartsAt, &ticket.EventTimezone,
+			&ticket.HolderName, &ticket.PaidHistory, &ticket.RefundHeld, &ticket.OrderPaymentStatus,
 		)
 		if err != nil {
 			return nil, 0, r.handleError(err, "failed to scan ticket row")
@@ -319,6 +332,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 		ticket.CancelledAt = cancelledAt
 		ticket.RefundedAt = refundedAt
 		tickets = append(tickets, &ticket)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, r.handleError(err, "failed to read tickets")
 	}
 
 	return tickets, total, nil

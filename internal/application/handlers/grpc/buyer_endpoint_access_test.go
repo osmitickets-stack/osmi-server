@@ -136,10 +136,10 @@ func (a endpointBuyerAccess) RequireOrderAccess(ctx context.Context, _, _ string
 func TestPrivateTicketEndpointsEnforceOwnership(t *testing.T) {
 	owner := int64(101)
 	credential := "isolated-current-credential"
-	ticket := &entities.Ticket{PublicID: "ticket-a", CustomerID: &owner, Status: "sold", QRCodeData: &credential}
+	ticket := &entities.Ticket{PublicID: "ticket-a", CustomerID: &owner, Status: "sold", QRCodeData: &credential, PaidHistory: true, OrderPaymentStatus: "paid"}
 	handler := NewTicketHandler(services.NewTicketService(accessTicketRepo{ticket: ticket}, nil, nil, nil, nil, nil))
 	handler.SetBuyerAuthorization(endpointBuyerAccess{ownerID: owner})
-	if handler.ticketToProto(ticket).GetQrCredential() != "" {
+	if summary := handler.ticketToProto(ticket); summary.GetQrCredential() != "" || summary.GetQrPngBase64() != "" {
 		t.Fatal("list or transfer response exposed the QR credential")
 	}
 	for _, tc := range []struct {
@@ -161,10 +161,10 @@ func TestPrivateTicketEndpointsEnforceOwnership(t *testing.T) {
 			if status.Code(err) != tc.want {
 				t.Fatalf("code=%v want=%v", status.Code(err), tc.want)
 			}
-			if tc.wantQR && result.GetQrCredential() != credential {
+			if tc.wantQR && (result.GetQrCredential() != credential || result.GetQrPngBase64() == "") {
 				t.Fatal("owner could not retrieve the current QR")
 			}
-			if !tc.wantQR && result.GetQrCredential() != "" {
+			if !tc.wantQR && (result.GetQrCredential() != "" || result.GetQrPngBase64() != "") {
 				t.Fatal("non-owner received the QR credential")
 			}
 			if tc.want != codes.OK {
