@@ -183,7 +183,11 @@ func (o *TicketEmailOutbox) recordSESEvent(ctx context.Context, event *SESEvent,
 		// The dispatch flag stops new mail. Feedback for an already dispatched
 		// refund email still has to be recorded after the flag is switched off.
 		if audit == nil {
-			return o.recordRefundNoticeEvent(ctx, event)
+			refundErr := o.recordRefundNoticeEvent(ctx, event)
+			if !errors.Is(refundErr, ErrUntrackedSESEvent) {
+				return refundErr
+			}
+			return o.recordGuestPurchaseSESEvent(ctx, event, newStatus)
 		}
 		return ErrUntrackedSESEvent
 	}

@@ -191,6 +191,9 @@ func main() {
 		paymentHandler,
 		webhookHandler,
 	)
+	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
+		handler.SetGuestPurchaseRecovery(services.NewGuestPurchaseRecovery(database.Pool))
+	}
 	// A5.1.22 remains disabled by default. Production enablement requires a
 	// separate reviewed release after provider execution and reconciliation pass.
 	if os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true" {

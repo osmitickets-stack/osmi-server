@@ -18,17 +18,19 @@ import (
 )
 
 const (
-	region           = "us-east-1"
-	queueWait        = 20
-	queueVisibility  = 90
-	receiveBeat      = "/tmp/osmi-email-receive.heartbeat"
-	dispatchBeat     = "/tmp/osmi-email-dispatch.heartbeat"
-	registrationBeat = "/tmp/osmi-email-registration.heartbeat"
+	region            = "us-east-1"
+	queueWait         = 20
+	queueVisibility   = 90
+	receiveBeat       = "/tmp/osmi-email-receive.heartbeat"
+	dispatchBeat      = "/tmp/osmi-email-dispatch.heartbeat"
+	registrationBeat  = "/tmp/osmi-email-registration.heartbeat"
+	guestPurchaseBeat = "/tmp/osmi-email-guest-purchase.heartbeat"
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--health" {
-		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) && heartbeatFresh(registrationBeat) {
+		guestHealthy := os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") != "true" || heartbeatFresh(guestPurchaseBeat)
+		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) && heartbeatFresh(registrationBeat) && guestHealthy {
 			return
 		}
 		os.Exit(1)
@@ -70,6 +72,9 @@ func main() {
 	dispatcher := email.NewTicketEmailDispatcher(database.Pool, sender)
 	go dispatchLoop(ctx, outbox, dispatcher)
 	go registrationChallengeLoop(ctx, email.NewRegistrationChallengeDispatcher(database.Pool, sender))
+	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
+		go guestPurchaseRecoveryLoop(ctx, email.NewGuestPurchaseDispatcher(database.Pool, sender))
+	}
 	if refundDispatchEnabled() {
 		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),
 			email.NewRefundNoticeDispatcher(database.Pool, sender),
@@ -87,6 +92,38 @@ func main() {
 
 func refundDispatchEnabled() bool {
 	return os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true"
+}
+
+func guestPurchaseRecoveryLoop(ctx context.Context, dispatcher *email.GuestPurchaseDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := runGuestPurchaseCycle(ctx, dispatcher); err != nil {
+			log.Printf("guest purchase recovery dispatch failed: %T", err)
+		} else {
+			writeHeartbeat(guestPurchaseBeat)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runGuestPurchaseCycle(ctx context.Context, dispatcher *email.GuestPurchaseDispatcher) error {
+	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := dispatcher.Maintain(runCtx); err != nil {
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		processed, err := dispatcher.ProcessOne(runCtx)
+		if err != nil || !processed {
+			return err
+		}
+	}
+	return nil
 }
 
 func registrationChallengeLoop(ctx context.Context, dispatcher *email.RegistrationChallengeDispatcher) {

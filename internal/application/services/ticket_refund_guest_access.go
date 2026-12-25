@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func randomRefundSecret() (string, error) {
+func randomGuestAccessToken() (string, error) {
 	var bytes [32]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
 		return "", err
@@ -143,7 +143,7 @@ func (s *TicketRefundRequestService) VerifyGuestAccess(ctx context.Context, foli
 		}
 		return "", ErrTicketRefundUnavailable
 	}
-	token, err := randomRefundSecret()
+	token, err := randomGuestAccessToken()
 	if err != nil {
 		return "", err
 	}

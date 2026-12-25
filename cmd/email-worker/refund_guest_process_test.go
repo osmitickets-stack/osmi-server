@@ -17,6 +17,25 @@ import (
 // Run the real Worker cycle in a separate test binary. Only its AWS transport
 // is replaced. The release build cannot include this entry point.
 func TestA5RefundGuestWorkerProcess(t *testing.T) {
+	runIsolatedEmailWorker(t, "osmidb_test", "osmi-checkin-isolated-v1", 29, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+		if !refundDispatchEnabled() {
+			return nil
+		}
+		return runRefundGuestCycle(ctx, email.NewRefundGuestDispatcher(pool, sender))
+	})
+}
+
+func TestA5GuestPurchaseWorkerProcess(t *testing.T) {
+	runIsolatedEmailWorker(t, "osmidb_a54", "osmi-a54-isolated-v1", 30, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+		if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") != "true" {
+			return nil
+		}
+		return runGuestPurchaseCycle(ctx, email.NewGuestPurchaseDispatcher(pool, sender))
+	})
+}
+
+func runIsolatedEmailWorker(t *testing.T, db, guard string, schema int, run func(context.Context, *pgxpool.Pool, *email.SESClient) error) {
+	t.Helper()
 	endpoint := os.Getenv("OSMI_A5_WORKER_SES_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("isolated Worker subprocess")
@@ -27,7 +46,7 @@ func TestA5RefundGuestWorkerProcess(t *testing.T) {
 	}
 	cfg, err := pgxpool.ParseConfig(os.Getenv("OSMI_TEST_DATABASE_URL"))
 	if err != nil || cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Port != 55440 ||
-		cfg.ConnConfig.User != "osmi" || cfg.ConnConfig.Database != "osmidb_test" {
+		cfg.ConnConfig.User != "osmi" || cfg.ConnConfig.Database != db {
 		t.Fatal("refusing non-isolated database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -42,11 +61,8 @@ func TestA5RefundGuestWorkerProcess(t *testing.T) {
 	var dirty bool
 	err = pool.QueryRow(ctx, `SELECT (SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1),
 		version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&marker, &version, &dirty)
-	if err != nil || marker != "osmi-checkin-isolated-v1" || version != 29 || dirty {
+	if err != nil || marker != guard || version != schema || dirty {
 		t.Fatal("isolated database guard mismatch")
-	}
-	if !refundDispatchEnabled() {
-		return
 	}
 	client := newSingleAttemptSESClient(aws.Config{
 		Region: "us-east-1", BaseEndpoint: aws.String(endpoint),
@@ -60,7 +76,7 @@ func TestA5RefundGuestWorkerProcess(t *testing.T) {
 	if err := sender.ValidateConfig(); err != nil {
 		t.Fatal("invalid synthetic sender")
 	}
-	if err := runRefundGuestCycle(ctx, email.NewRefundGuestDispatcher(pool, sender)); err != nil {
+	if err := run(ctx, pool, sender); err != nil {
 		t.Fatalf("isolated Worker cycle failed: %v", err)
 	}
 }

@@ -310,6 +310,10 @@ func (h *TicketHandler) GetTicket(ctx context.Context, req *osmi.GetTicketReques
 		return response, nil
 	}
 	response.CustomerName = ticket.HolderName
+	return withPrivateTicketQR(response, ticket, true)
+}
+
+func withPrivateTicketQR(response *osmi.TicketResponse, ticket *entities.Ticket, includeCredential bool) (*osmi.TicketResponse, error) {
 	if ticket.Status == "sold" && ticket.CheckedInAt == nil && !ticket.RefundHeld &&
 		(ticket.OrderPaymentStatus == "paid" || ticket.OrderPaymentStatus == "partially_refunded") &&
 		ticket.QRCodeData != nil && *ticket.QRCodeData != "" {
@@ -317,7 +321,9 @@ func (h *TicketHandler) GetTicket(ctx context.Context, req *osmi.GetTicketReques
 		if err != nil {
 			return nil, status.Error(codes.Internal, "ticket image unavailable")
 		}
-		response.QrCredential = *ticket.QRCodeData
+		if includeCredential {
+			response.QrCredential = *ticket.QRCodeData
+		}
 		response.QrPngBase64 = image
 	}
 	return response, nil

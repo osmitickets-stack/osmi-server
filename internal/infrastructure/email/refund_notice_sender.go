@@ -38,6 +38,14 @@ func (s *SESClient) SendCustomerRegistrationChallenge(recipient, code string, at
 		fmt.Sprintf("Tu código para confirmar el registro es: %s\nExpira en 15 minutos. Si no solicitaste el registro, ignora este mensaje. Si ya tienes cuenta, puedes iniciar sesión normalmente.", code), attemptID)
 }
 
+func (s *SESClient) SendGuestPurchaseChallenge(recipient, code string, attemptID uuid.UUID) (string, error) {
+	if len(code) != 43 {
+		return "", sendFailure(SendDefinitive, "challenge_content_invalid")
+	}
+	return s.sendRefundSimple(recipient, "OSMI: recupera tus boletos de invitado",
+		fmt.Sprintf("Ingresa este código en la página Recuperar boletos de OSMI:\n%s\n\nCaduca 15 minutos después de solicitarlo. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
+}
+
 func (s *SESClient) sendRefundSimple(recipient, subject, body string, attemptID uuid.UUID) (string, error) {
 	if s == nil || s.api == nil || s.validateConfig() != nil {
 		return "", sendFailure(SendDefinitive, "notice_sender_unavailable")

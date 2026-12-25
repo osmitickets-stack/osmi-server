@@ -3,3 +3,4 @@ services:
     image: "${OSMI_EMAIL_IMAGE:?set a verified ghcr.io digest}"
     environment:
       OSMI_TICKET_REFUNDS_ENABLED: "${OSMI_TICKET_REFUNDS_ENABLED:-false}"
+      OSMI_GUEST_PURCHASE_RECOVERY_ENABLED: "${OSMI_GUEST_PURCHASE_RECOVERY_ENABLED:-false}"

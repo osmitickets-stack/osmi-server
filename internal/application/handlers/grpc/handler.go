@@ -6,6 +6,7 @@ import (
 	"log"
 
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
+	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -22,6 +23,7 @@ type Handler struct {
 	paymentHandler    *PaymentHandler
 	webhookHandler    *WebhookHandler
 	refundHandler     *TicketRefundHandler
+	guestRecovery     *services.GuestPurchaseRecovery
 }
 
 // Refund endpoints remain unavailable until explicitly wired by the server.
