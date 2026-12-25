@@ -903,12 +903,18 @@ func TestVerifyTicketCredentialIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		_, _ = pool.Exec(cleanup, `UPDATE ticketing.tickets SET customer_id=NULL WHERE id=$1`, soldTicketID)
+		if _, err := pool.Exec(cleanup, `UPDATE ticketing.tickets SET customer_id=NULL,transferred_from=NULL WHERE id=$1`, soldTicketID); err != nil {
+			t.Error("detach the synthetic transfer fixture before removing its accounts")
+		}
 		for _, id := range []int64{ownerID, recipientA, recipientB} {
-			_, _ = pool.Exec(cleanup, `DELETE FROM crm.customers WHERE id=$1`, id)
+			if _, err := pool.Exec(cleanup, `DELETE FROM crm.customers WHERE id=$1`, id); err != nil {
+				t.Error("remove the synthetic transfer customer")
+			}
 		}
 		for _, id := range accountIDs {
-			_, _ = pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, id)
+			if _, err := pool.Exec(cleanup, `DELETE FROM auth.users WHERE id=$1`, id); err != nil {
+				t.Error("remove the synthetic transfer user")
+			}
 		}
 	})
 	if _, err := pool.Exec(ctx, `UPDATE ticketing.tickets SET customer_id=$1 WHERE id=$2`, ownerID, soldTicketID); err != nil {
