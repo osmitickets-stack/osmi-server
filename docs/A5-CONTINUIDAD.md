@@ -1,5 +1,12 @@
 # OSMI Tickets — continuidad de A5.1
 
+**A5.4 PASS local (10/10).** [a5-4-closure.md](a5-4-closure.md) contiene
+los controles, los contratos y las evidencias. La rama de continuidad
+`wip/a5-4-recuperacion-invitados` parte de los cinco candidatos A5.3.
+La migración 30 y la activación productiva requieren autorización
+independiente. El tratamiento de correo incorrecto o inaccesible sigue
+correspondiendo a A5.5.
+
 **A5.3 PASS local (10/10).** [a5-3-closure.md](a5-3-closure.md) documenta
 la dependencia de los cinco candidatos de A5.2 y la evidencia de paginación,
 propiedad, fecha del evento, QR, transferencias y consulta sin consumo.

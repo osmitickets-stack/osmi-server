@@ -1,5 +1,10 @@
 # A5 — Acceso seguro a Mis boletos
 
+**A5.4 PASS local (10/10).** Edge inició la recuperación sin cuenta ni folio
+y comprobó entrega por el Worker con SES simulado, consulta, recarga y
+cierre. La [matriz A5.4](a5-4-closure.md) registra el alcance, las pruebas
+y las condiciones para liberar la migración 30.
+
 **A5.3 PASS local (10/10).** El historial de pedidos pagados y el detalle
 privado se comprobaron con Edge y PostgreSQL aislado, sin consumir boletos.
 Ver [a5-3-closure.md](a5-3-closure.md) para los criterios, las pruebas y los
@@ -68,7 +73,7 @@ PASS. Production changes require separate authorization.
 | A5.1 Security of data and endpoints | IN PROGRESS | Route and method inventory; verified ownership and role checks in Server; negative and concurrency tests; deployed revision comparison |
 | A5.2 Accounts and permissions | PASS LOCAL (11/11) | See `a5-2-closure.md` for the evidence and the authorization gate for the production accounts audit. |
 | A5.3 My tickets panel | PASS LOCAL (10/10) | See `a5-3-closure.md` for the evidence and the production release gates. |
-| A5.4 Guest recovery | PENDING | One-time proof, expiry, rate limits, no enumeration or automatic ownership transfer |
+| A5.4 Guest recovery | PASS LOCAL (10/10) | See `a5-4-closure.md` for the end-to-end evidence and production release gates. |
 | A5.5 Wrong email and claims | PENDING | Support identity procedure and verified support channel |
 | A5.6 Integrated tests | PENDING | Browser, Gateway, Server and isolated PostgreSQL flows including concurrency |
 | A5.7 Production verification | PENDING | Version preflight, reviewed PRs, backups, limited deployment, rollback and production checks |
