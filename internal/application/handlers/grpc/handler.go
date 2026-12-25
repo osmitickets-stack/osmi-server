@@ -24,6 +24,7 @@ type Handler struct {
 	webhookHandler    *WebhookHandler
 	refundHandler     *TicketRefundHandler
 	guestRecovery     *services.GuestPurchaseRecovery
+	buyerSupport      *services.BuyerSupport
 }
 
 // Refund endpoints remain unavailable until explicitly wired by the server.

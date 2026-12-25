@@ -1,5 +1,8 @@
 # OSMI Tickets — continuidad de A5.1
 
+**A5.5 PASS local (13/13).** La [matriz de A5.5](a5-5-closure.md) documenta los controles originales, el recorrido integrado de Edge con Stripe y SES simulados, la migración 31 y la liberación pendiente. La bandeja web, los operadores efectivos y las videollamadas institucionales siguen sujetos a validación operativa y autorización de producción. Las ramas de A5.5 parten de A5.4 y conservan su dependencia explícita.
+
+
 **A5.4 PASS local (10/10).** [a5-4-closure.md](a5-4-closure.md) contiene
 los controles, los contratos y las evidencias. La rama de continuidad
 `wip/a5-4-recuperacion-invitados` parte de los cinco candidatos A5.3.

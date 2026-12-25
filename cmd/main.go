@@ -192,7 +192,14 @@ func main() {
 		webhookHandler,
 	)
 	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
-		handler.SetGuestPurchaseRecovery(services.NewGuestPurchaseRecovery(database.Pool))
+		guestRecovery := services.NewGuestPurchaseRecovery(database.Pool)
+		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
+			guestRecovery.EnableBuyerSupport()
+			support := services.NewBuyerSupport(database.Pool, stripeClient.ReadSupportPayment)
+			support.SetMeetingOrigin(os.Getenv("OSMI_SUPPORT_MEETING_ORIGIN"))
+			handler.SetBuyerSupport(support)
+		}
+		handler.SetGuestPurchaseRecovery(guestRecovery)
 	}
 	// A5.1.22 remains disabled by default. Production enablement requires a
 	// separate reviewed release after provider execution and reconciliation pass.

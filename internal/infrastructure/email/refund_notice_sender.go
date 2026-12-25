@@ -46,6 +46,14 @@ func (s *SESClient) SendGuestPurchaseChallenge(recipient, code string, attemptID
 		fmt.Sprintf("Ingresa este código en la página Recuperar boletos de OSMI:\n%s\n\nCaduca 15 minutos después de solicitarlo. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
 }
 
+func (s *SESClient) SendBuyerSupportChallenge(recipient, code string, attemptID uuid.UUID) (string, error) {
+	if len(code) != 43 {
+		return "", sendFailure(SendDefinitive, "challenge_content_invalid")
+	}
+	return s.sendRefundSimple(recipient, "OSMI: verifica tu correo de atención",
+		fmt.Sprintf("Si solicitaste verificar un correo en Ayuda de OSMI, ingresa este código en la pantalla donde abriste tu caso:\n%s\n\nEl código vence en un máximo de 15 minutos. Si no lo solicitaste, ignora este mensaje.", code), attemptID)
+}
+
 func (s *SESClient) sendRefundSimple(recipient, subject, body string, attemptID uuid.UUID) (string, error) {
 	if s == nil || s.api == nil || s.validateConfig() != nil {
 		return "", sendFailure(SendDefinitive, "notice_sender_unavailable")

@@ -16,13 +16,20 @@ type GuestPurchaseSender interface {
 }
 
 type GuestPurchaseDispatcher struct {
-	pool   *pgxpool.Pool
-	sender GuestPurchaseSender
+	pool         *pgxpool.Pool
+	sender       GuestPurchaseSender
+	buyerSupport bool
 }
 
 func NewGuestPurchaseDispatcher(pool *pgxpool.Pool, sender GuestPurchaseSender) *GuestPurchaseDispatcher {
 	return &GuestPurchaseDispatcher{pool: pool, sender: sender}
 }
+
+type buyerSupportChallengeSender interface {
+	SendBuyerSupportChallenge(recipient, code string, attemptID uuid.UUID) (string, error)
+}
+
+func (d *GuestPurchaseDispatcher) EnableBuyerSupport() { d.buyerSupport = true }
 
 // The attempt is committed before the network call. A worker crash or an
 // unknown outcome can never turn the same attempt back into an outgoing job.
@@ -33,9 +40,15 @@ func (d *GuestPurchaseDispatcher) ProcessOne(ctx context.Context) (bool, error) 
 	}
 	defer tx.Rollback(ctx)
 	var key []byte
-	err = tx.QueryRow(ctx, `SELECT mailbox_key FROM billing.guest_purchase_challenges
+	var purpose string
+	// to_jsonb lets a regular A5.4 Worker on migration 30 keep its old
+	// behavior. On migration 31 the support purpose is never dispatched
+	// while the flag is off.
+	err = tx.QueryRow(ctx, `SELECT mailbox_key,COALESCE(to_jsonb(c)->>'purpose','guest_purchase')
+	  FROM billing.guest_purchase_challenges c
 	  WHERE delivery_status='pending' AND expires_at>now()+interval '20 seconds'
-	  ORDER BY created_at,mailbox_key LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&key)
+	    AND ($1 OR COALESCE(to_jsonb(c)->>'purpose','guest_purchase')='guest_purchase')
+	  ORDER BY created_at,mailbox_key LIMIT 1 FOR UPDATE SKIP LOCKED`, d.buyerSupport).Scan(&key, &purpose)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -44,11 +57,19 @@ func (d *GuestPurchaseDispatcher) ProcessOne(ctx context.Context) (bool, error) 
 	}
 
 	var recipient string
-	err = tx.QueryRow(ctx, `SELECT o.original_email FROM billing.guest_recoverable_orders o
-	  JOIN billing.guest_purchase_challenges c ON c.mailbox_key=o.mailbox_key
-	  WHERE o.mailbox_key=$1 AND o.created_at<=c.created_at
-	    AND EXISTS(SELECT 1 FROM billing.guest_recoverable_tickets t WHERE t.order_id=o.id)
-	  ORDER BY o.id DESC LIMIT 1`, key).Scan(&recipient)
+	if purpose == "buyer_support" {
+		err = tx.QueryRow(ctx, `SELECT v.recipient FROM billing.buyer_support_contact v
+		  JOIN billing.buyer_support_cases c ON c.id=v.case_id
+		  WHERE v.challenge_key=$1 AND c.state='approved' AND c.approved_until>now()
+		  AND 2=(SELECT count(*) FROM auth.users u JOIN auth.buyer_support_staff a ON a.user_id=u.id
+		    WHERE u.id IN (c.first_reviewer,c.second_reviewer) AND u.is_active AND u.is_superuser AND a.active AND a.can_approve)`, key).Scan(&recipient)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT o.original_email FROM billing.guest_recoverable_orders o
+		  JOIN billing.guest_purchase_challenges c ON c.mailbox_key=o.mailbox_key
+		  WHERE o.mailbox_key=$1 AND o.created_at<=c.created_at
+		    AND EXISTS(SELECT 1 FROM billing.guest_recoverable_tickets t WHERE t.order_id=o.id)
+		  ORDER BY o.id DESC LIMIT 1`, key).Scan(&recipient)
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
@@ -86,7 +107,18 @@ func (d *GuestPurchaseDispatcher) ProcessOne(ctx context.Context) (bool, error) 
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	messageID, sendErr := d.sender.SendGuestPurchaseChallenge(recipient, code, attempt)
+	var messageID string
+	var sendErr error
+	if purpose == "buyer_support" {
+		sender, ok := d.sender.(buyerSupportChallengeSender)
+		if !ok {
+			sendErr = sendFailure(SendDefinitive, "buyer_support_sender_unavailable")
+		} else {
+			messageID, sendErr = sender.SendBuyerSupportChallenge(recipient, code, attempt)
+		}
+	} else {
+		messageID, sendErr = d.sender.SendGuestPurchaseChallenge(recipient, code, attempt)
+	}
 	outcome := "accepted"
 	if sendErr != nil || messageID == "" {
 		outcome, messageID = "acceptance_unknown", ""
@@ -116,6 +148,13 @@ func (d *GuestPurchaseDispatcher) Maintain(ctx context.Context) error {
 		`DELETE FROM billing.guest_purchase_sessions WHERE expires_at<=now()`,
 		`DELETE FROM billing.guest_purchase_challenges WHERE expires_at<now()-interval '1 day' AND delivery_status<>'sending'`,
 		`DELETE FROM billing.guest_purchase_send_attempts WHERE created_at<now()-interval '30 days'`,
+	}
+	if d.buyerSupport {
+		statements = append(statements, `UPDATE billing.buyer_support_meetings
+		  SET join_url=NULL WHERE ends_at<=now() AND join_url IS NOT NULL`)
+		statements = append(statements, `DELETE FROM billing.buyer_support_contact v
+		  USING billing.guest_purchase_challenges c WHERE c.mailbox_key=v.challenge_key
+		  AND c.expires_at<=now() AND c.delivery_status<>'sending'`)
 	}
 	for _, statement := range statements {
 		if _, err := d.pool.Exec(ctx, statement); err != nil {

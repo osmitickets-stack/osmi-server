@@ -25,7 +25,12 @@ var (
 	ErrGuestRecoveryInput   = errors.New("invalid guest recovery input")
 )
 
-type GuestPurchaseRecovery struct{ db *pgxpool.Pool }
+type GuestPurchaseRecovery struct {
+	db           *pgxpool.Pool
+	buyerSupport bool
+}
+
+func (s *GuestPurchaseRecovery) EnableBuyerSupport() { s.buyerSupport = true }
 
 func NewGuestPurchaseRecovery(db *pgxpool.Pool) *GuestPurchaseRecovery {
 	return &GuestPurchaseRecovery{db: db}
@@ -212,7 +217,22 @@ func (s *GuestPurchaseRecovery) Read(ctx context.Context, token, reference strin
 	} else {
 		args = append(args, GuestRecoveryPageSize+1)
 	}
-	rows, err := tx.Query(ctx, recoveredTicketQuery+filter, args...)
+	query := recoveredTicketQuery
+	if s.buyerSupport {
+		// The normal mailbox predicate continues to govern ordinary A5.4
+		// sessions. Support sessions use a different key and a live ticket
+		// allowlist; a binary without support sees no matching tickets.
+		query = strings.Replace(query,
+			"JOIN billing.guest_recoverable_orders o ON o.id=g.order_id AND o.mailbox_key=$2",
+			"LEFT JOIN billing.buyer_support_sessions bs ON bs.token_hash=g.token_hash "+
+				"JOIN billing.guest_recoverable_orders o ON o.id=g.order_id AND (o.mailbox_key=$2 OR bs.case_id IS NOT NULL)", 1)
+		query += ` AND (bs.case_id IS NULL OR EXISTS (
+		  SELECT 1 FROM billing.buyer_support_tickets bst
+		  JOIN billing.buyer_support_cases bc ON bc.id=bst.case_id
+		  WHERE bst.case_id=bs.case_id AND bst.ticket_id=t.id AND bc.state='access_issued'
+		    AND t.status='sold' AND t.checked_in_at IS NULL))`
+	}
+	rows, err := tx.Query(ctx, query+filter, args...)
 	if err != nil {
 		return nil, "", 0, err
 	}

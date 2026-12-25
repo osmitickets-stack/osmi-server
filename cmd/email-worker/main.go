@@ -73,7 +73,11 @@ func main() {
 	go dispatchLoop(ctx, outbox, dispatcher)
 	go registrationChallengeLoop(ctx, email.NewRegistrationChallengeDispatcher(database.Pool, sender))
 	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
-		go guestPurchaseRecoveryLoop(ctx, email.NewGuestPurchaseDispatcher(database.Pool, sender))
+		dispatcher := email.NewGuestPurchaseDispatcher(database.Pool, sender)
+		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
+			dispatcher.EnableBuyerSupport()
+		}
+		go guestPurchaseRecoveryLoop(ctx, dispatcher)
 	}
 	if refundDispatchEnabled() {
 		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),

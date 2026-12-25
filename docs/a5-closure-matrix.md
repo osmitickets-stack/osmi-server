@@ -1,5 +1,8 @@
 # A5.1 closure matrix — local WIP (2026-12-14)
 
+**A5.5 PASS local (13/13).** La [matriz de A5.5](a5-5-closure.md) documenta los controles originales, el recorrido integrado de Edge con Stripe y SES simulados, la migración 31 y la liberación pendiente. La bandeja web, los operadores efectivos y las videollamadas institucionales siguen sujetos a validación operativa y autorización de producción. Las ramas de A5.5 parten de A5.4 y conservan su dependencia explícita.
+
+
 **Estado vigente:** 25/25 controles con evidencia local. A5.1.25 alcanza
 preparación local PASS con migración 29 y recuperación de invitado
 comprobada mediante el Worker. La aprobación de liberación y sus

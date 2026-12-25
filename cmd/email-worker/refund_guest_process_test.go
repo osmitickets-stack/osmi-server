@@ -34,6 +34,16 @@ func TestA5GuestPurchaseWorkerProcess(t *testing.T) {
 	})
 }
 
+func TestA5BuyerSupportWorkerProcess(t *testing.T) {
+	runIsolatedEmailWorker(t, "osmidb_a55", "osmi-a55-isolated-v1", 31, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+		dispatcher := email.NewGuestPurchaseDispatcher(pool, sender)
+		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
+			dispatcher.EnableBuyerSupport()
+		}
+		return runGuestPurchaseCycle(ctx, dispatcher)
+	})
+}
+
 func runIsolatedEmailWorker(t *testing.T, db, guard string, schema int, run func(context.Context, *pgxpool.Pool, *email.SESClient) error) {
 	t.Helper()
 	endpoint := os.Getenv("OSMI_A5_WORKER_SES_ENDPOINT")

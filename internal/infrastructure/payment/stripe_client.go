@@ -137,6 +137,13 @@ func (c *StripeClient) GetPaymentIntent(
 	return paymentintent.Get(id, nil)
 }
 
+// ReadSupportPayment is provider verification only. It never changes a payment.
+func (c *StripeClient) ReadSupportPayment(ctx context.Context, id string) (*stripe.PaymentIntent, error) {
+	params := &stripe.PaymentIntentParams{Params: stripe.Params{Context: ctx}}
+	params.AddExpand("latest_charge")
+	return paymentintent.Get(id, params)
+}
+
 func (c *StripeClient) CancelPaymentIntent(id string) (*stripe.PaymentIntent, error) {
 	return paymentintent.Cancel(id, &stripe.PaymentIntentCancelParams{
 		CancellationReason: stripe.String("abandoned"),

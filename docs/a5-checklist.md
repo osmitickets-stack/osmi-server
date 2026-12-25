@@ -1,5 +1,8 @@
 # A5 — Acceso seguro a Mis boletos
 
+**A5.5 PASS local (13/13).** La [matriz de A5.5](a5-5-closure.md) documenta los controles originales, el recorrido integrado de Edge con Stripe y SES simulados, la migración 31 y la liberación pendiente. La bandeja web, los operadores efectivos y las videollamadas institucionales siguen sujetos a validación operativa y autorización de producción. Las ramas de A5.5 parten de A5.4 y conservan su dependencia explícita.
+
+
 **A5.4 PASS local (10/10).** Edge inició la recuperación sin cuenta ni folio
 y comprobó entrega por el Worker con SES simulado, consulta, recarga y
 cierre. La [matriz A5.4](a5-4-closure.md) registra el alcance, las pruebas
