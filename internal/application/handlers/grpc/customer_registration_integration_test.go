@@ -28,7 +28,8 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 	}
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil || config.ConnConfig.Host != "127.0.0.1" || config.ConnConfig.Port != 55440 ||
-		config.ConnConfig.Database != "osmidb_test" || config.ConnConfig.User != "osmi" {
+		(config.ConnConfig.Database != "osmidb_test" && config.ConnConfig.Database != "osmidb_a56") || config.ConnConfig.User != "osmi" ||
+		(config.ConnConfig.Database == "osmidb_a56" && config.ConnConfig.Password != "") {
 		t.Fatal("refusing non-isolated A5 database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -38,14 +39,18 @@ func TestPublicCustomerRegistrationAndLoginIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	expectedMarker, expectedVersion := "osmi-checkin-isolated-v1", 29
+	if config.ConnConfig.Database == "osmidb_a56" {
+		expectedMarker, expectedVersion = "osmi-a56-isolated-v1", 32
+	}
 	var marker string
-	if err := pool.QueryRow(ctx, `SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&marker); err != nil || marker != "osmi-checkin-isolated-v1" {
+	if err := pool.QueryRow(ctx, `SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&marker); err != nil || marker != expectedMarker {
 		t.Fatal("refusing database without isolated A5 marker")
 	}
 	var version int
 	var dirty bool
-	if err := pool.QueryRow(ctx, `SELECT version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil || version != 29 || dirty {
-		t.Fatal("isolated migration 29 required")
+	if err := pool.QueryRow(ctx, `SELECT version,dirty FROM public.schema_migrations LIMIT 1`).Scan(&version, &dirty); err != nil || version != expectedVersion || dirty {
+		t.Fatal("isolated migration not ready")
 	}
 	users := postgres.NewUserRepository(pool)
 	service := services.NewUserService(users, users, nil, security.NewPasswordHasher(), nil, nil)

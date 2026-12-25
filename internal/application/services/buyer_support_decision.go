@@ -265,8 +265,8 @@ func (s *BuyerSupport) reviewPayment(ctx context.Context, id uuid.UUID, input Bu
 			id, current.ID, payment.OrderID, payment.PaymentID, ref, input.Relation); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO billing.buyer_support_tickets(case_id,ticket_id)
-		  SELECT $1,t.id FROM billing.guest_recoverable_tickets t WHERE t.order_id=$2 AND t.public_uuid=ANY($3)
+		tag, err := tx.Exec(ctx, `INSERT INTO billing.buyer_support_tickets(case_id,ticket_id,qr_source_sha256)
+		  SELECT $1,t.id,public.digest(t.qr_code_data,'sha256') FROM billing.guest_recoverable_tickets t WHERE t.order_id=$2 AND t.public_uuid=ANY($3)
 		  AND t.status='sold' AND t.checked_in_at IS NULL AND t.qr_code_data IS NOT NULL
 		  AND NOT EXISTS(SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=t.id)`, id, payment.OrderID, selected)
 		if err != nil {
@@ -332,6 +332,7 @@ func assertSupportTicketScope(ctx context.Context, tx pgx.Tx, id uuid.UUID, orde
 	err := tx.QueryRow(ctx, `SELECT count(*),count(t.id) FROM billing.buyer_support_tickets b
 	  LEFT JOIN billing.guest_recoverable_tickets t ON t.id=b.ticket_id AND t.order_id=$2
 	    AND t.status='sold' AND t.checked_in_at IS NULL AND t.qr_code_data IS NOT NULL
+	    AND b.qr_source_sha256=public.digest(t.qr_code_data,'sha256')
 	    AND NOT EXISTS(SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=t.id)
 	  WHERE b.case_id=$1`, id, order).Scan(&count, &valid)
 	if err != nil {

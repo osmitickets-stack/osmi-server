@@ -83,6 +83,7 @@ type TicketService struct {
 	orderRepo            repository.OrderRepository
 	ticketCredential     *security.TicketCredentialService
 	checkInAuthorization CheckInAuthorizer
+	buyerSupportScanner  bool
 }
 
 func NewTicketService(
@@ -257,7 +258,7 @@ func (s *TicketService) CheckInTicket(
 	// Verificar la firma DESPUÉS de autorizar al actor y ANTES de tocar la base de datos.
 	// El cliente no puede elegir qué ticket consumir:
 	// el UUID proviene exclusivamente de la credencial firmada.
-	ticketPublicID, err := s.ticketCredential.Verify(credential)
+	ticketPublicID, support, err := s.verifyScannerCredential(credential)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"%w: %v",
@@ -305,12 +306,16 @@ func (s *TicketService) CheckInTicket(
 	// El primer scanner bloquea la fila. Un segundo scanner del
 	// mismo ticket tendrá que esperar hasta que esta transacción
 	// termine y después observará el nuevo estado checked_in.
-	ticket, err := s.ticketRepo.GetByPublicIDForUpdate(
-		ctx,
-		tx,
-		ticketPublicID,
-	)
+	var ticket *entities.Ticket
+	if support {
+		ticket, err = s.lockBuyerSupportTicket(ctx, tx, ticketPublicID)
+	} else {
+		ticket, err = s.ticketRepo.GetByPublicIDForUpdate(ctx, tx, ticketPublicID)
+	}
 	if err != nil {
+		if errors.Is(err, ErrTicketCredentialInvalid) {
+			return nil, err
+		}
 		if errors.Is(err, repository.ErrTicketNotFound) {
 			return nil, ErrTicketCredentialTicketNotFound
 		}
@@ -325,10 +330,7 @@ func (s *TicketService) CheckInTicket(
 		return nil, ErrTicketCredentialTicketNotFound
 	}
 
-	if ticket.PublicID != ticketPublicID {
-		return nil, ErrTicketCredentialInvalid
-	}
-	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
+	if !support && !matchesTicketCredential(ticket, ticketPublicID, credential) {
 		return nil, ErrTicketCredentialInvalid
 	}
 
@@ -810,9 +812,7 @@ func (s *TicketService) ValidateTicketCredential(
 		)
 	}
 
-	ticketPublicID, err := s.ticketCredential.Verify(
-		credential,
-	)
+	ticketPublicID, support, err := s.verifyScannerCredential(credential)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"%w: %v",
@@ -829,11 +829,21 @@ func (s *TicketService) ValidateTicketCredential(
 		return nil, ErrTicketCheckInEventNotFound
 	}
 
-	ticket, err := s.ticketRepo.GetByPublicID(
-		ctx,
-		ticketPublicID,
-	)
+	var ticket *entities.Ticket
+	if support {
+		tx, txErr := s.ticketRepo.BeginTx(ctx)
+		if txErr != nil {
+			return nil, txErr
+		}
+		defer tx.Rollback(ctx)
+		ticket, err = s.lockBuyerSupportTicket(ctx, tx, ticketPublicID)
+	} else {
+		ticket, err = s.ticketRepo.GetByPublicID(ctx, ticketPublicID)
+	}
 	if err != nil {
+		if errors.Is(err, ErrTicketCredentialInvalid) {
+			return nil, err
+		}
 		if errors.Is(err, repository.ErrTicketNotFound) {
 			return nil, ErrTicketCredentialTicketNotFound
 		}
@@ -852,10 +862,7 @@ func (s *TicketService) ValidateTicketCredential(
 	//
 	// El UUID obtenido de la firma debe coincidir exactamente
 	// con el ticket recuperado de PostgreSQL.
-	if ticket.PublicID != ticketPublicID {
-		return nil, ErrTicketCredentialInvalid
-	}
-	if ticket.QRCodeData == nil || subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) != 1 {
+	if !support && !matchesTicketCredential(ticket, ticketPublicID, credential) {
 		return nil, ErrTicketCredentialInvalid
 	}
 
@@ -864,6 +871,11 @@ func (s *TicketService) ValidateTicketCredential(
 	}
 
 	return ticket, nil
+}
+
+func matchesTicketCredential(ticket *entities.Ticket, id, credential string) bool {
+	return ticket.PublicID == id && ticket.QRCodeData != nil &&
+		subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) == 1
 }
 
 // ValidateTicket valida un ticket por código y hash

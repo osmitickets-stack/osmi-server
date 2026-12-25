@@ -194,7 +194,8 @@ func main() {
 	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
 		guestRecovery := services.NewGuestPurchaseRecovery(database.Pool)
 		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
-			guestRecovery.EnableBuyerSupport()
+			guestRecovery.EnableBuyerSupport(ticketCredentialService)
+			ticketService.EnableBuyerSupportScanner()
 			support := services.NewBuyerSupport(database.Pool, stripeClient.ReadSupportPayment)
 			support.SetMeetingOrigin(os.Getenv("OSMI_SUPPORT_MEETING_ORIGIN"))
 			handler.SetBuyerSupport(support)

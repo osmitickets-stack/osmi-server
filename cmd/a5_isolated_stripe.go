@@ -18,30 +18,35 @@ import (
 func init() {
 	database, err := url.Parse(os.Getenv("DATABASE_URL"))
 	if err != nil || database.Scheme != "postgres" || database.Hostname() != "127.0.0.1" ||
-		database.Port() != "55440" || (database.Path != "/osmidb_test" && database.Path != "/osmidb_a54" && database.Path != "/osmidb_a55") ||
+		database.Port() != "55440" || (database.Path != "/osmidb_test" && database.Path != "/osmidb_a54" && database.Path != "/osmidb_a56") ||
 		database.User == nil || database.User.Username() != "osmi" || database.RawQuery != "sslmode=disable" {
 		panic("A5 isolated Stripe build requires the guarded local database")
 	}
 	if _, hasPassword := database.User.Password(); hasPassword {
 		panic("A5 isolated Stripe build forbids database credentials")
 	}
-	if database.Path == "/osmidb_a54" || database.Path == "/osmidb_a55" {
-		version, expected := 30, "osmi-a54-isolated-v1"
-		if database.Path == "/osmidb_a55" {
-			version, expected = 31, "osmi-a55-isolated-v1"
-		}
+	{
+		schema := map[string]struct {
+			version int
+			marker  string
+		}{
+			"/osmidb_test": {29, "osmi-checkin-isolated-v1"},
+			"/osmidb_a54":  {30, "osmi-a54-isolated-v1"},
+			"/osmidb_a56":  {32, "osmi-a56-isolated-v1"},
+		}[database.Path]
+		version, expected := schema.version, schema.marker
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		conn, err := pgx.Connect(ctx, database.String())
 		if err != nil {
-			panic("A5.4 isolated Stripe database unavailable")
+			panic("A5 isolated Stripe database unavailable")
 		}
 		defer conn.Close(ctx)
 		var marker string
 		err = conn.QueryRow(ctx, `SELECT marker FROM public.osmi_checkin_test_guard
 		  WHERE EXISTS(SELECT 1 FROM public.schema_migrations WHERE version=$1 AND NOT dirty)`, version).Scan(&marker)
 		if err != nil || marker != expected {
-			panic("A5.4 isolated Stripe build requires the dedicated database marker")
+			panic("A5 isolated Stripe build requires the dedicated database marker and version")
 		}
 	}
 	fakeURL := os.Getenv("OSMI_A5_FAKE_STRIPE_URL")

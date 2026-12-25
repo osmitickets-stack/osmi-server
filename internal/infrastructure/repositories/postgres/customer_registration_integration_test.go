@@ -23,8 +23,10 @@ func a5RegistrationTestPool(t *testing.T) *pgxpool.Pool {
 	}
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil || config.ConnConfig.Host != "127.0.0.1" ||
-		(config.ConnConfig.Port != 55439 && config.ConnConfig.Port != 55440) || config.ConnConfig.Database != "osmidb_test" ||
-		config.ConnConfig.User != "osmi" {
+		(config.ConnConfig.Port != 55439 && config.ConnConfig.Port != 55440) ||
+		(config.ConnConfig.Database != "osmidb_test" && config.ConnConfig.Database != "osmidb_a56") ||
+		config.ConnConfig.User != "osmi" ||
+		(config.ConnConfig.Database == "osmidb_a56" && (config.ConnConfig.Port != 55440 || config.ConnConfig.Password != "")) {
 		t.Fatal("refusing non-isolated A5 database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -35,10 +37,16 @@ func a5RegistrationTestPool(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 	var marker, indexName string
-	err = pool.QueryRow(ctx, `SELECT marker, (
-		SELECT indexname FROM pg_indexes WHERE schemaname='crm' AND indexname='customers_registered_email_key'
-	) FROM public.osmi_a5_isolated_guard LIMIT 1`).Scan(&marker, &indexName)
-	if err != nil || marker != "osmi-a5-isolated-20261206" || indexName != "customers_registered_email_key" {
+	expectedMarker := "osmi-a5-isolated-20261206"
+	const registrationIndex = `(SELECT indexname FROM pg_indexes WHERE schemaname='crm' AND indexname='customers_registered_email_key')`
+	query := `SELECT marker,` + registrationIndex + ` FROM public.osmi_a5_isolated_guard LIMIT 1`
+	if config.ConnConfig.Database == "osmidb_a56" {
+		expectedMarker = "osmi-a56-isolated-v1"
+		query = `SELECT marker,` + registrationIndex + ` FROM public.osmi_checkin_test_guard
+		  WHERE EXISTS(SELECT 1 FROM public.schema_migrations WHERE version=32 AND NOT dirty) LIMIT 1`
+	}
+	err = pool.QueryRow(ctx, query).Scan(&marker, &indexName)
+	if err != nil || marker != expectedMarker || indexName != "customers_registered_email_key" {
 		t.Fatal("refusing A5 database without isolated guard and migration 17")
 	}
 	return pool

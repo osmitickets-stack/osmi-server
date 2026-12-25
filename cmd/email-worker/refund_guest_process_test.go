@@ -17,7 +17,8 @@ import (
 // Run the real Worker cycle in a separate test binary. Only its AWS transport
 // is replaced. The release build cannot include this entry point.
 func TestA5RefundGuestWorkerProcess(t *testing.T) {
-	runIsolatedEmailWorker(t, "osmidb_test", "osmi-checkin-isolated-v1", 29, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+	db, marker, version := expectedWorkerFixture("osmidb_test", "osmi-checkin-isolated-v1", 29)
+	runIsolatedEmailWorker(t, db, marker, version, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
 		if !refundDispatchEnabled() {
 			return nil
 		}
@@ -26,7 +27,8 @@ func TestA5RefundGuestWorkerProcess(t *testing.T) {
 }
 
 func TestA5GuestPurchaseWorkerProcess(t *testing.T) {
-	runIsolatedEmailWorker(t, "osmidb_a54", "osmi-a54-isolated-v1", 30, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+	db, marker, version := expectedWorkerFixture("osmidb_a54", "osmi-a54-isolated-v1", 30)
+	runIsolatedEmailWorker(t, db, marker, version, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
 		if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") != "true" {
 			return nil
 		}
@@ -35,13 +37,21 @@ func TestA5GuestPurchaseWorkerProcess(t *testing.T) {
 }
 
 func TestA5BuyerSupportWorkerProcess(t *testing.T) {
-	runIsolatedEmailWorker(t, "osmidb_a55", "osmi-a55-isolated-v1", 31, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
+	runIsolatedEmailWorker(t, "osmidb_a56", "osmi-a56-isolated-v1", 32, func(ctx context.Context, pool *pgxpool.Pool, sender *email.SESClient) error {
 		dispatcher := email.NewGuestPurchaseDispatcher(pool, sender)
 		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
 			dispatcher.EnableBuyerSupport()
 		}
 		return runGuestPurchaseCycle(ctx, dispatcher)
 	})
+}
+
+func expectedWorkerFixture(db, marker string, version int) (string, string, int) {
+	address, err := url.Parse(os.Getenv("OSMI_TEST_DATABASE_URL"))
+	if err == nil && address.Path == "/osmidb_a56" {
+		return "osmidb_a56", "osmi-a56-isolated-v1", 32
+	}
+	return db, marker, version
 }
 
 func runIsolatedEmailWorker(t *testing.T, db, guard string, schema int, run func(context.Context, *pgxpool.Pool, *email.SESClient) error) {

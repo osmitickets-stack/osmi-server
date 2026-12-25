@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/shared/security"
 )
 
 const GuestRecoverySessionSeconds = 30 * 60
@@ -27,10 +28,12 @@ var (
 
 type GuestPurchaseRecovery struct {
 	db           *pgxpool.Pool
-	buyerSupport bool
+	buyerSupport *security.TicketCredentialService
 }
 
-func (s *GuestPurchaseRecovery) EnableBuyerSupport() { s.buyerSupport = true }
+func (s *GuestPurchaseRecovery) EnableBuyerSupport(credentials *security.TicketCredentialService) {
+	s.buyerSupport = credentials
+}
 
 func NewGuestPurchaseRecovery(db *pgxpool.Pool) *GuestPurchaseRecovery {
 	return &GuestPurchaseRecovery{db: db}
@@ -173,7 +176,7 @@ type RecoveredTicket struct {
 const recoveredTicketQuery = `SELECT o.public_uuid::text,t.public_uuid::text,t.code,t.status,t.checked_in_at,
   t.final_price,t.currency,t.created_at,e.name,e.starts_at,e.timezone,COALESCE(e.venue_name,''),tt.name,
   o.payment_status,EXISTS (SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=t.id),
-  CASE WHEN $3 THEN t.qr_code_data ELSE NULL END
+  CASE WHEN $3 THEN t.qr_code_data ELSE NULL END, ''::text
   FROM billing.guest_purchase_session_orders g
   JOIN billing.guest_recoverable_orders o ON o.id=g.order_id AND o.mailbox_key=$2
   JOIN billing.guest_recoverable_tickets t ON t.order_id=o.id
@@ -218,7 +221,7 @@ func (s *GuestPurchaseRecovery) Read(ctx context.Context, token, reference strin
 		args = append(args, GuestRecoveryPageSize+1)
 	}
 	query := recoveredTicketQuery
-	if s.buyerSupport {
+	if s.buyerSupport != nil {
 		// The normal mailbox predicate continues to govern ordinary A5.4
 		// sessions. Support sessions use a different key and a live ticket
 		// allowlist; a binary without support sees no matching tickets.
@@ -226,6 +229,14 @@ func (s *GuestPurchaseRecovery) Read(ctx context.Context, token, reference strin
 			"JOIN billing.guest_recoverable_orders o ON o.id=g.order_id AND o.mailbox_key=$2",
 			"LEFT JOIN billing.buyer_support_sessions bs ON bs.token_hash=g.token_hash "+
 				"JOIN billing.guest_recoverable_orders o ON o.id=g.order_id AND (o.mailbox_key=$2 OR bs.case_id IS NOT NULL)", 1)
+		query = strings.Replace(query,
+			"JOIN ticketing.events e ON e.id=t.event_id",
+			"LEFT JOIN billing.buyer_support_tickets alias ON alias.case_id=bs.case_id AND alias.ticket_id=t.id "+
+				"JOIN ticketing.events e ON e.id=t.event_id", 1)
+		query = strings.Replace(query, "CASE WHEN $3 THEN t.qr_code_data ELSE NULL END, ''::text",
+			`CASE WHEN $3 AND bs.case_id IS NULL THEN t.qr_code_data ELSE NULL END,
+			  CASE WHEN $3 AND alias.qr_source_sha256=public.digest(t.qr_code_data,'sha256')
+			     THEN alias.qr_alias::text ELSE '' END`, 1)
 		query += ` AND (bs.case_id IS NULL OR EXISTS (
 		  SELECT 1 FROM billing.buyer_support_tickets bst
 		  JOIN billing.buyer_support_cases bc ON bc.id=bst.case_id
@@ -241,10 +252,18 @@ func (s *GuestPurchaseRecovery) Read(ctx context.Context, token, reference strin
 	for rows.Next() {
 		item := RecoveredTicket{Ticket: &entities.Ticket{}}
 		t := item.Ticket
+		var alias string
 		if err := rows.Scan(&item.OrderID, &t.PublicID, &t.Code, &t.Status, &t.CheckedInAt,
 			&t.FinalPrice, &t.Currency, &t.CreatedAt, &t.EventName, &t.EventStartsAt, &t.EventTimezone,
-			&t.Location, &t.TicketTypeName, &t.OrderPaymentStatus, &t.RefundHeld, &t.QRCodeData); err != nil {
+			&t.Location, &t.TicketTypeName, &t.OrderPaymentStatus, &t.RefundHeld, &t.QRCodeData, &alias); err != nil {
 			return nil, "", 0, err
+		}
+		if alias != "" && !t.RefundHeld {
+			credential, err := s.buyerSupport.SignBuyerSupport(alias)
+			if err != nil {
+				return nil, "", 0, err
+			}
+			t.QRCodeData = &credential
 		}
 		tickets = append(tickets, item)
 	}

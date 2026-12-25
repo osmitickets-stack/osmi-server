@@ -14,6 +14,7 @@ import (
 
 const ticketCredentialVersion = "OSMI1"
 const rotatedTicketCredentialVersion = "OSMI2"
+const buyerSupportCredentialVersion = "OSMI-SUPPORT1"
 
 var (
 	ErrInvalidTicketCredential       = errors.New("invalid ticket credential")
@@ -99,9 +100,29 @@ func (s *TicketCredentialService) SignFresh(ticketPublicID string) (string, erro
 	return payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload)), nil
 }
 
-func (s *TicketCredentialService) Verify(
-	credential string,
-) (string, error) {
+// SignBuyerSupport signs a database alias, not a public ticket ID.
+func (s *TicketCredentialService) SignBuyerSupport(alias string) (string, error) {
+	id, err := uuid.Parse(alias)
+	if err != nil || id == uuid.Nil || id.String() != alias {
+		return "", ErrInvalidTicketCredential
+	}
+	payload := s.canonicalPayload(buyerSupportCredentialVersion, s.activeKeyID, alias)
+	return payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload)), nil
+}
+
+func IsBuyerSupportCredential(credential string) bool {
+	return strings.HasPrefix(credential, buyerSupportCredentialVersion+".")
+}
+
+func (s *TicketCredentialService) VerifyBuyerSupport(credential string) (string, error) {
+	return s.verify(credential, true)
+}
+
+func (s *TicketCredentialService) Verify(credential string) (string, error) {
+	return s.verify(credential, false)
+}
+
+func (s *TicketCredentialService) verify(credential string, support bool) (string, error) {
 	parts := strings.Split(strings.TrimSpace(credential), ".")
 
 	if len(parts) != 4 && len(parts) != 5 {
@@ -113,10 +134,12 @@ func (s *TicketCredentialService) Verify(
 	rawTicketID := parts[2]
 	rawSignature := parts[len(parts)-1]
 
-	if version != ticketCredentialVersion && version != rotatedTicketCredentialVersion {
+	if (support && version != buyerSupportCredentialVersion) ||
+		(!support && version != ticketCredentialVersion && version != rotatedTicketCredentialVersion) {
 		return "", ErrUnsupportedCredentialVersion
 	}
-	if version == ticketCredentialVersion && len(parts) != 4 || version == rotatedTicketCredentialVersion && len(parts) != 5 {
+	if (version == rotatedTicketCredentialVersion && len(parts) != 5) ||
+		(version != rotatedTicketCredentialVersion && len(parts) != 4) {
 		return "", ErrInvalidTicketCredential
 	}
 
