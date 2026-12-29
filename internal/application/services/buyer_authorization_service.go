@@ -167,12 +167,18 @@ func (s *BuyerAuthorizationService) RequireEventManager(ctx context.Context, eve
 }
 
 func (s *BuyerAuthorizationService) RequirePublicEventOrManager(ctx context.Context, eventPublicID string) error {
-	if s == nil || s.events == nil || eventPublicID == "" {
+	if s == nil || s.events == nil {
+		return errors.New("event authorization unavailable")
+	}
+	if eventPublicID == "" {
 		return ErrBuyerAccessDenied
 	}
 	event, err := s.events.GetByPublicID(ctx, eventPublicID)
-	if err != nil {
+	if errors.Is(err, repository.ErrEventNotFound) {
 		return ErrBuyerAccessDenied
+	}
+	if err != nil {
+		return fmt.Errorf("load event for authorization: %w", err)
 	}
 	if event == nil {
 		return ErrBuyerAccessDenied
@@ -180,7 +186,11 @@ func (s *BuyerAuthorizationService) RequirePublicEventOrManager(ctx context.Cont
 	if event.Visibility == "public" && event.Status != "draft" && event.Status != "scheduled" && event.Status != "archived" {
 		return nil
 	}
-	return s.RequireEventManager(ctx, eventPublicID)
+	// Failed checks on nonpublic records must not disclose their existence.
+	if s.RequireEventManager(ctx, eventPublicID) != nil {
+		return ErrBuyerAccessDenied
+	}
+	return nil
 }
 
 func (s *BuyerAuthorizationService) actor(ctx context.Context) (*entities.User, error) {

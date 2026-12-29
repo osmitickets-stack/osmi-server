@@ -188,10 +188,13 @@ func (s *TicketTypeService) GetTicketType(ctx context.Context, ticketTypeID stri
 
 // PublicSaleOpen matches the event state required by checkout. Managers may
 // inspect an event outside its sale window through their separate role gate.
-func (s *TicketTypeService) PublicSaleOpen(ctx context.Context, eventPublicID string) bool {
+func (s *TicketTypeService) PublicSaleOpen(ctx context.Context, eventPublicID string) (bool, error) {
 	event, err := s.eventRepo.GetByPublicID(ctx, eventPublicID)
-	return err == nil && event != nil && event.Visibility == "public" &&
-		(event.Status == "published" || event.Status == "live")
+	if err != nil {
+		return false, err
+	}
+	return event != nil && event.Visibility == "public" &&
+		(event.Status == "published" || event.Status == "live"), nil
 }
 
 // 🔥 NUEVO MÉTODO - Obtiene el EventID (público) de un ticket type

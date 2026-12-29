@@ -138,13 +138,16 @@ func (h *EventHandler) GetEvent(ctx context.Context, req *osmi.GetEventRequest) 
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event public_id is required")
 	}
-	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId) != nil {
-		return nil, status.Error(codes.NotFound, "event not found")
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId); err != nil {
+		return nil, publicEventReadError(err)
 	}
 
 	event, err := h.eventService.GetEvent(ctx, req.PublicId)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, "event not found")
+		return nil, publicEventReadError(err)
 	}
 
 	return h.eventWithTicketCount(ctx, event)

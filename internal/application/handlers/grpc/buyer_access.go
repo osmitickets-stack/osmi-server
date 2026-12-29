@@ -6,6 +6,7 @@ import (
 
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -35,6 +36,21 @@ func eventAccessError(err error) error {
 		return status.Error(codes.PermissionDenied, "event management permission required")
 	}
 	return status.Error(codes.Internal, "authorization unavailable")
+}
+
+func publicEventReadError(err error) error {
+	switch {
+	case errors.Is(err, repository.ErrEventNotFound),
+		errors.Is(err, services.ErrBuyerAccessDenied),
+		errors.Is(err, services.ErrBuyerAuthenticationRequired):
+		return status.Error(codes.NotFound, "event not found")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "event temporarily unavailable")
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "request canceled")
+	default:
+		return status.Error(codes.Internal, "event data unavailable")
+	}
 }
 
 // All private record checks return the same NotFound result for an absent or
