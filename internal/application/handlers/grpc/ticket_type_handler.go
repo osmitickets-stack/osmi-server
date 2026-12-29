@@ -3,6 +3,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	tickettypedto "github.com/osmitickets-stack/osmi-server/internal/api/dto/ticket_type"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -103,8 +105,11 @@ func (h *TicketTypeHandler) GetTicketType(ctx context.Context, req *osmi.GetTick
 	}
 
 	ticketType, err := h.ticketTypeService.GetTicketType(ctx, req.Id)
-	if err != nil {
+	if errors.Is(err, repository.ErrTicketNotFound) {
 		return nil, status.Error(codes.NotFound, "ticket type not found")
+	}
+	if err != nil {
+		return nil, publicEventReadError(err)
 	}
 
 	// Necesitamos obtener el eventID del ticket type
@@ -112,13 +117,29 @@ func (h *TicketTypeHandler) GetTicketType(ctx context.Context, req *osmi.GetTick
 	if err != nil {
 		return nil, status.Error(codes.Internal, "failed to get event id")
 	}
-	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, eventID) != nil {
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequirePublicEventOrManager(ctx, eventID); err != nil {
+		if mapped := publicEventReadError(err); status.Code(mapped) != codes.NotFound {
+			return nil, mapped
+		}
 		return nil, status.Error(codes.NotFound, "ticket type not found")
 	}
-	if h.eventAccess.RequireEventManager(ctx, eventID) != nil &&
-		(!ticketType.IsActive || ticketType.IsHidden || ticketType.GetAvailableQuantity() <= 0 ||
-			!ticketType.IsOnSale() || !h.ticketTypeService.PublicSaleOpen(ctx, eventID)) {
-		return nil, status.Error(codes.NotFound, "ticket type not found")
+	if h.eventAccess.RequireEventManager(ctx, eventID) != nil {
+		if !ticketType.IsActive || ticketType.IsHidden || ticketType.GetAvailableQuantity() <= 0 || !ticketType.IsOnSale() {
+			return nil, status.Error(codes.NotFound, "ticket type not found")
+		}
+		saleOpen, err := h.ticketTypeService.PublicSaleOpen(ctx, eventID)
+		if err != nil {
+			if mapped := publicEventReadError(err); status.Code(mapped) != codes.NotFound {
+				return nil, mapped
+			}
+			return nil, status.Error(codes.NotFound, "ticket type not found")
+		}
+		if !saleOpen {
+			return nil, status.Error(codes.NotFound, "ticket type not found")
+		}
 	}
 
 	return h.ticketTypeToProto(ticketType, eventID), nil
@@ -133,8 +154,8 @@ func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListT
 		if err := h.eventAccess.RequireSuperuser(ctx); err != nil {
 			return nil, adminAccessError(err)
 		}
-	} else if h.eventAccess.RequirePublicEventOrManager(ctx, req.EventId) != nil {
-		return nil, status.Error(codes.NotFound, "event not found")
+	} else if err := h.eventAccess.RequirePublicEventOrManager(ctx, req.EventId); err != nil {
+		return nil, publicEventReadError(err)
 	}
 	filter := &tickettypedto.TicketTypeFilter{}
 
@@ -165,11 +186,15 @@ func (h *TicketTypeHandler) ListTicketTypes(ctx context.Context, req *osmi.ListT
 	}
 
 	if err != nil {
-		return nil, status.Error(codes.Internal, "ticket types could not be listed")
+		return nil, publicEventReadError(err)
 	}
 	if req.EventId != "" && h.eventAccess.RequireEventManager(ctx, req.EventId) != nil {
+		saleOpen, err := h.ticketTypeService.PublicSaleOpen(ctx, req.EventId)
+		if err != nil {
+			return nil, publicEventReadError(err)
+		}
 		publicTypes := make([]*entities.TicketType, 0, len(ticketTypes))
-		if h.ticketTypeService.PublicSaleOpen(ctx, req.EventId) {
+		if saleOpen {
 			for _, tt := range ticketTypes {
 				if tt.IsActive && !tt.IsHidden && tt.GetAvailableQuantity() > 0 && tt.IsOnSale() {
 					publicTypes = append(publicTypes, tt)

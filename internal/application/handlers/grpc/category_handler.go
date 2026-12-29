@@ -82,14 +82,17 @@ func (h *CategoryHandler) GetEventCategories(ctx context.Context, req *osmi.GetE
 	if req.PublicId == "" {
 		return nil, status.Error(codes.InvalidArgument, "event public_id is required")
 	}
-	if h.eventAccess == nil || h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId) != nil {
-		return nil, status.Error(codes.NotFound, "event not found")
+	if h.eventAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.eventAccess.RequirePublicEventOrManager(ctx, req.PublicId); err != nil {
+		return nil, publicEventReadError(err)
 	}
 
 	// 🔥 USAR EL NUEVO MÉTODO DEL SERVICIO
 	categories, err := h.categoryService.GetCategoriesByEvent(ctx, req.PublicId, nil)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, "categories not found")
+		return nil, publicEventReadError(err)
 	}
 
 	// Convertir a respuesta

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -246,6 +247,9 @@ func (r *EventRepository) GetByID(ctx context.Context, id int64) (*entities.Even
 
 // GetByPublicID obtiene evento por UUID
 func (r *EventRepository) GetByPublicID(ctx context.Context, publicID string) (*entities.Event, error) {
+	if err := uuid.Validate(publicID); err != nil {
+		return nil, repository.ErrEventNotFound
+	}
 	query := `
 		SELECT 
 			id, public_uuid, organizer_id, primary_category_id, venue_id,
