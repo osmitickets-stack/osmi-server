@@ -3,6 +3,7 @@ package services
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -82,6 +83,7 @@ type TicketService struct {
 	orderRepo            repository.OrderRepository
 	ticketCredential     *security.TicketCredentialService
 	checkInAuthorization CheckInAuthorizer
+	buyerSupportScanner  bool
 }
 
 func NewTicketService(
@@ -256,7 +258,7 @@ func (s *TicketService) CheckInTicket(
 	// Verificar la firma DESPUÉS de autorizar al actor y ANTES de tocar la base de datos.
 	// El cliente no puede elegir qué ticket consumir:
 	// el UUID proviene exclusivamente de la credencial firmada.
-	ticketPublicID, err := s.ticketCredential.Verify(credential)
+	ticketPublicID, support, err := s.verifyScannerCredential(credential)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"%w: %v",
@@ -304,12 +306,16 @@ func (s *TicketService) CheckInTicket(
 	// El primer scanner bloquea la fila. Un segundo scanner del
 	// mismo ticket tendrá que esperar hasta que esta transacción
 	// termine y después observará el nuevo estado checked_in.
-	ticket, err := s.ticketRepo.GetByPublicIDForUpdate(
-		ctx,
-		tx,
-		ticketPublicID,
-	)
+	var ticket *entities.Ticket
+	if support {
+		ticket, err = s.lockBuyerSupportTicket(ctx, tx, ticketPublicID)
+	} else {
+		ticket, err = s.ticketRepo.GetByPublicIDForUpdate(ctx, tx, ticketPublicID)
+	}
 	if err != nil {
+		if errors.Is(err, ErrTicketCredentialInvalid) {
+			return nil, err
+		}
 		if errors.Is(err, repository.ErrTicketNotFound) {
 			return nil, ErrTicketCredentialTicketNotFound
 		}
@@ -324,7 +330,7 @@ func (s *TicketService) CheckInTicket(
 		return nil, ErrTicketCredentialTicketNotFound
 	}
 
-	if ticket.PublicID != ticketPublicID {
+	if !support && !matchesTicketCredential(ticket, ticketPublicID, credential) {
 		return nil, ErrTicketCredentialInvalid
 	}
 
@@ -342,6 +348,14 @@ func (s *TicketService) CheckInTicket(
 	// usando el contexto del evento equivocado.
 	if ticket.EventID != event.ID {
 		result.Result = "WRONG_EVENT"
+		return result, nil
+	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
+	if held {
+		result.Result = "REFUND_PROCESSING"
 		return result, nil
 	}
 
@@ -427,21 +441,17 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if req.ToCustomerID == "" {
 		return nil, errors.New("to_customer_id is required")
 	}
+	if req.OwnerCustomerID <= 0 {
+		return nil, ErrBuyerAccessDenied
+	}
 
 	ticket, err := s.ticketRepo.GetByPublicID(ctx, req.TicketID)
 	if err != nil {
 		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
-	// Si se proporciona from_customer_id, validar ownership
-	if req.FromCustomerID != "" {
-		fromCustomer, err := s.customerRepo.GetByPublicID(ctx, req.FromCustomerID)
-		if err != nil {
-			return nil, fmt.Errorf("sender customer not found: %w", err)
-		}
-		if ticket.CustomerID == nil || *ticket.CustomerID != fromCustomer.ID {
-			return nil, errors.New("ticket does not belong to sender")
-		}
+	if ticket.CustomerID == nil || *ticket.CustomerID != req.OwnerCustomerID {
+		return nil, ErrBuyerAccessDenied
 	}
 
 	if !ticket.CanBeTransferred() {
@@ -452,13 +462,20 @@ func (s *TicketService) TransferTicket(ctx context.Context, req *ticketdto.Trans
 	if err != nil {
 		return nil, fmt.Errorf("recipient customer not found: %w", err)
 	}
-
-	transferToken := req.Token
-	if transferToken == "" {
-		transferToken = uuid.New().String()
+	if toCustomer == nil || !toCustomer.IsActive || toCustomer.UserID == nil || toCustomer.ID == req.OwnerCustomerID {
+		return nil, errors.New("recipient must have a distinct active account")
 	}
 
-	err = s.ticketRepo.Transfer(ctx, ticket.ID, toCustomer.ID, transferToken)
+	transferToken := uuid.New().String()
+	if s.ticketCredential == nil {
+		return nil, errors.New("ticket credential service is not configured")
+	}
+	newCredential, err := s.ticketCredential.SignFresh(ticket.PublicID)
+	if err != nil {
+		return nil, fmt.Errorf("rotate transferred ticket credential: %w", err)
+	}
+
+	err = s.ticketRepo.Transfer(ctx, ticket.ID, req.OwnerCustomerID, toCustomer.ID, transferToken, newCredential)
 	if err != nil {
 		return nil, fmt.Errorf("transfer failed: %w", err)
 	}
@@ -528,6 +545,17 @@ func (s *TicketService) ListTickets(ctx context.Context, filter *ticketdto.Ticke
 	}
 
 	if filter != nil {
+		repoFilter.PaidHistoryOnly = filter.PaidHistoryOnly
+		if filter.EventPublicID != "" {
+			event, err := s.eventRepo.GetByPublicID(ctx, filter.EventPublicID)
+			if errors.Is(err, repository.ErrEventNotFound) {
+				return []*entities.Ticket{}, 0, nil
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("resolve ticket event filter: %w", err)
+			}
+			repoFilter.EventID = &event.ID
+		}
 		if filter.EventID != nil {
 			repoFilter.EventID = filter.EventID
 		}
@@ -784,9 +812,7 @@ func (s *TicketService) ValidateTicketCredential(
 		)
 	}
 
-	ticketPublicID, err := s.ticketCredential.Verify(
-		credential,
-	)
+	ticketPublicID, support, err := s.verifyScannerCredential(credential)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"%w: %v",
@@ -803,11 +829,21 @@ func (s *TicketService) ValidateTicketCredential(
 		return nil, ErrTicketCheckInEventNotFound
 	}
 
-	ticket, err := s.ticketRepo.GetByPublicID(
-		ctx,
-		ticketPublicID,
-	)
+	var ticket *entities.Ticket
+	if support {
+		tx, txErr := s.ticketRepo.BeginTx(ctx)
+		if txErr != nil {
+			return nil, txErr
+		}
+		defer tx.Rollback(ctx)
+		ticket, err = s.lockBuyerSupportTicket(ctx, tx, ticketPublicID)
+	} else {
+		ticket, err = s.ticketRepo.GetByPublicID(ctx, ticketPublicID)
+	}
 	if err != nil {
+		if errors.Is(err, ErrTicketCredentialInvalid) {
+			return nil, err
+		}
 		if errors.Is(err, repository.ErrTicketNotFound) {
 			return nil, ErrTicketCredentialTicketNotFound
 		}
@@ -826,7 +862,7 @@ func (s *TicketService) ValidateTicketCredential(
 	//
 	// El UUID obtenido de la firma debe coincidir exactamente
 	// con el ticket recuperado de PostgreSQL.
-	if ticket.PublicID != ticketPublicID {
+	if !support && !matchesTicketCredential(ticket, ticketPublicID, credential) {
 		return nil, ErrTicketCredentialInvalid
 	}
 
@@ -835,6 +871,11 @@ func (s *TicketService) ValidateTicketCredential(
 	}
 
 	return ticket, nil
+}
+
+func matchesTicketCredential(ticket *entities.Ticket, id, credential string) bool {
+	return ticket.PublicID == id && ticket.QRCodeData != nil &&
+		subtle.ConstantTimeCompare([]byte(*ticket.QRCodeData), []byte(credential)) == 1
 }
 
 // ValidateTicket valida un ticket por código y hash
@@ -913,6 +954,10 @@ func (s *TicketService) VerifyTicketCredential(
 	if err != nil {
 		return nil, err
 	}
+	held, err := s.ticketRepo.IsRefundHeld(ctx, ticket.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect refund processing hold: %w", err)
+	}
 
 	result := &ticketdto.TicketCredentialValidationResponse{
 		Authentic:       true,
@@ -929,8 +974,12 @@ func (s *TicketService) VerifyTicketCredential(
 
 	switch ticket.Status {
 	case string(enums.TicketStatusSold):
-		result.CanCheckIn = true
-		result.Result = "VALID"
+		if held {
+			result.Result = "REFUND_PROCESSING"
+		} else {
+			result.CanCheckIn = true
+			result.Result = "VALID"
+		}
 
 	case string(enums.TicketStatusCheckedIn):
 		result.Result = "ALREADY_CHECKED_IN"

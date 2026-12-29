@@ -102,6 +102,22 @@ type UserRepository interface {
 	List(ctx context.Context, limit, offset int) ([]*entities.User, int64, error)
 }
 
+// CustomerRegistrationRepository persists a public account and its buyer profile
+// in one database transaction. A failed profile insert must roll back the user.
+type CustomerRegistrationRepository interface {
+	CreateCustomerAccount(ctx context.Context, user *entities.User, customer *entities.Customer) error
+}
+
+// Public registration proves mailbox ownership before creating an active
+// account. A repeated start has a uniform public response even when the
+// address belongs to an existing account.
+type CustomerRegistrationChallengeRepository interface {
+	StartCustomerRegistration(ctx context.Context, email, name, passwordHash string) (bool, error)
+	CompleteCustomerRegistration(ctx context.Context, email string, codeHash []byte) (*entities.User, error)
+}
+
+var ErrRegistrationChallengeInvalid = errors.New("registration challenge unavailable")
+
 // UserStats representa estadísticas agregadas de usuarios
 type UserStats struct {
 	TotalUsers         int64 `json:"total_users"`

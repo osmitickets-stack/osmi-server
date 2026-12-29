@@ -1331,16 +1331,37 @@ func (r *TicketTypeRepository) ReserveTicketWithLock(ctx context.Context, tx pgx
 		return fmt.Errorf("ticket reservation quantity must be positive")
 	}
 	// Primero, bloquear la fila
-	var available int
+	var available, minPerOrder, maxPerOrder int
+	var active, hidden bool
+	var saleStartsAt time.Time
+	var saleEndsAt *time.Time
+	var eventStatus, eventVisibility string
 	query := `
-        SELECT (total_quantity - sold_quantity - reserved_quantity)
-        FROM ticketing.ticket_types
-        WHERE id = $1
-        FOR UPDATE
+		SELECT (tt.total_quantity - tt.sold_quantity - tt.reserved_quantity),
+		       tt.min_per_order, tt.max_per_order, tt.is_active, tt.is_hidden,
+		       tt.sale_starts_at, tt.sale_ends_at, e.status, e.visibility
+		FROM ticketing.ticket_types tt
+		JOIN ticketing.events e ON e.id = tt.event_id
+		WHERE tt.id = $1
+		FOR UPDATE OF tt FOR SHARE OF e
     `
-	err := tx.QueryRow(ctx, query, ticketTypeID).Scan(&available)
+	err := tx.QueryRow(ctx, query, ticketTypeID).Scan(
+		&available, &minPerOrder, &maxPerOrder, &active, &hidden,
+		&saleStartsAt, &saleEndsAt, &eventStatus, &eventVisibility,
+	)
 	if err != nil {
 		return r.handleError(err, "failed to lock ticket type")
+	}
+	if !active || hidden || eventVisibility != "public" ||
+		(eventStatus != "published" && eventStatus != "live") {
+		return fmt.Errorf("ticket type is unavailable for public checkout")
+	}
+	now := time.Now()
+	if now.Before(saleStartsAt) || (saleEndsAt != nil && !now.Before(*saleEndsAt)) {
+		return fmt.Errorf("ticket type is outside its sale window")
+	}
+	if quantity < minPerOrder || quantity > maxPerOrder {
+		return fmt.Errorf("ticket quantity is outside sale limits")
 	}
 
 	if available < quantity {

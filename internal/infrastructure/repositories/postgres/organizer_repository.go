@@ -227,6 +227,31 @@ func (r *OrganizerRepository) FindByID(ctx context.Context, id int64) (*entities
 	return &organizer, nil
 }
 
+// FindByUserID loads only authorization fields for profiles linked to an account.
+func (r *OrganizerRepository) FindByUserID(ctx context.Context, userID int64) ([]*entities.Organizer, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT public_uuid, user_id, approval_status, is_active, is_verified, verification_status
+		FROM ticketing.organizers WHERE user_id = $1 ORDER BY id`, userID)
+	if err != nil {
+		return nil, r.handleError(err, "failed to load account organizers")
+	}
+	defer rows.Close()
+
+	var organizers []*entities.Organizer
+	for rows.Next() {
+		organizer := &entities.Organizer{}
+		if err := rows.Scan(&organizer.PublicID, &organizer.UserID, &organizer.ApprovalStatus,
+			&organizer.IsActive, &organizer.IsVerifiedField, &organizer.VerificationStatus); err != nil {
+			return nil, r.handleError(err, "failed to scan account organizer")
+		}
+		organizers = append(organizers, organizer)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, r.handleError(err, "failed to iterate account organizers")
+	}
+	return organizers, nil
+}
+
 // FindByPublicID obtiene organizador por UUID
 func (r *OrganizerRepository) FindByPublicID(ctx context.Context, publicID string) (*entities.Organizer, error) {
 	query := `

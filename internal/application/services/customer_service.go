@@ -253,6 +253,12 @@ func (s *CustomerService) ListCustomers(ctx context.Context, filter *customerdto
 	}
 
 	if filter != nil {
+		if filter.Email != "" {
+			repoFilter.Email = &filter.Email
+		}
+		if filter.PublicID != "" {
+			repoFilter.PublicIDs = []string{filter.PublicID}
+		}
 		if filter.IsActive != nil {
 			repoFilter.IsActive = filter.IsActive
 		}

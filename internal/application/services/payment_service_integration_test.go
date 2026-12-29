@@ -31,7 +31,8 @@ func (s *fakeTicketEmailSender) SendOrderTicketsEmailWithAttempt(
 	s.attempts = append(s.attempts, attempt)
 	if s.failNext {
 		s.failNext = false
-		return "", errors.New("simulated transport failure")
+		// SES explicitly rejected this attempt before acceptance; retry is safe.
+		return "", &email.SendFailure{Kind: email.SendRetrySafe, Code: "ses_throttled"}
 	}
 	return "test-message-" + attempt.String(), nil
 }
@@ -51,8 +52,10 @@ func requireIntegrationDB(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("REFUSING integration tests: invalid test database URL")
 	}
-	if config.ConnConfig.Host != "127.0.0.1" || config.ConnConfig.Port != 55439 ||
-		config.ConnConfig.Database != "osmidb_test" || config.ConnConfig.User != "osmi" {
+	accumulated := config.ConnConfig.Database == "osmidb_a56" && config.ConnConfig.Port == 55440
+	if config.ConnConfig.Host != "127.0.0.1" || (config.ConnConfig.Port != 55439 && config.ConnConfig.Port != 55440) ||
+		(!accumulated && config.ConnConfig.Database != "osmidb_test") || config.ConnConfig.User != "osmi" ||
+		(accumulated && config.ConnConfig.Password != "") {
 		t.Fatal("REFUSING integration tests: expected isolated PostgreSQL at 127.0.0.1:55439 as osmi/osmidb_test")
 	}
 
@@ -86,8 +89,10 @@ func requireIntegrationDB(t *testing.T) *pgxpool.Pool {
 		t.Fatal("REFUSING integration tests: isolated database guard unavailable")
 	}
 
-	if databaseName != "osmidb_test" || databaseUser != "osmi" ||
-		markerCount != 1 || marker != "osmi-checkin-isolated-v1" || migrationVersion != 14 || migrationDirty {
+	legacy := databaseName == "osmidb_test" && marker == "osmi-checkin-isolated-v1" &&
+		(migrationVersion == 14 || (migrationVersion >= 17 && migrationVersion <= 26) || migrationVersion == 29)
+	a56 := accumulated && databaseName == "osmidb_a56" && marker == "osmi-a56-isolated-v1" && migrationVersion == 32
+	if (!legacy && !a56) || markerCount != 1 || databaseUser != "osmi" || migrationDirty {
 		t.Fatal("REFUSING integration tests: database identity or schema guard mismatch")
 	}
 
@@ -108,8 +113,8 @@ func TestIntegrationDBGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if databaseName != "osmidb_test" {
-		t.Fatalf("expected osmidb_test, got %q", databaseName)
+	if databaseName != "osmidb_test" && databaseName != "osmidb_a56" {
+		t.Fatal("unexpected isolated database")
 	}
 }
 

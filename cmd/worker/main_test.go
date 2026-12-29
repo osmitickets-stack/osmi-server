@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -9,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	postgres "github.com/osmitickets-stack/osmi-server/internal/infrastructure/repositories/postgres"
 	"github.com/stripe/stripe-go/v83"
 )
@@ -36,7 +41,7 @@ func workerTestDB(t *testing.T) *pgxpool.Pool {
 		t.Skip("OSMI_TEST_DATABASE_URL is not set")
 	}
 	u, err := url.Parse(dsn)
-	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() != "55439" ||
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() != "55440" ||
 		u.Path != "/osmidb_test" || u.User.Username() != "osmi" {
 		t.Fatal("integration database is not the isolated test database")
 	}
@@ -55,7 +60,7 @@ func workerTestDB(t *testing.T) *pgxpool.Pool {
 		  EXISTS(SELECT 1 FROM public.osmi_checkin_test_guard WHERE marker='osmi-checkin-isolated-v1'),
 		  version, dirty FROM public.schema_migrations
 	`).Scan(&name, &user, &marker, &version, &dirty)
-	if err != nil || name != "osmidb_test" || user != "osmi" || !marker || version != 14 || dirty {
+	if err != nil || name != "osmidb_test" || user != "osmi" || !marker || version != 18 || dirty {
 		t.Fatal("isolated database guard failed")
 	}
 	return pool
@@ -118,6 +123,16 @@ func TestWorkerCancelsBeforeReleasingInventoryIntegration(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			orderID, typeID, paymentID, intentID := workerFixture(t, pool)
+			attemptID := uuid.NewString()
+			recoveryKey := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+			recoveryHash := sha256.Sum256([]byte(recoveryKey))
+			if _, err := pool.Exec(ctx, `UPDATE billing.orders SET metadata=jsonb_build_object('checkout_attempt_id',$2::text,'checkout_recovery_sha256',$3::text) WHERE id=$1`, orderID, attemptID, hex.EncodeToString(recoveryHash[:])); err != nil {
+				t.Fatal(err)
+			}
+			orderService := services.NewOrderService(nil, nil, nil, postgres.NewTicketRepository(pool), nil)
+			if safe, err := orderService.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe {
+				t.Fatalf("active intent was released: safe=%v err=%v", safe, err)
+			}
 			confirmed, err := reconcileOneExpiredIntent(ctx, pool, &fakeIntentCanceler{status: tc.providerStatus}, expiredIntentCandidate{paymentID: paymentID, orderID: orderID, intentID: intentID})
 			if err != nil {
 				t.Fatal(err)
@@ -136,6 +151,9 @@ func TestWorkerCancelsBeforeReleasingInventoryIntegration(t *testing.T) {
 			}
 			if paymentStatus != tc.paymentStatus || ticketStatus != tc.ticketStatus || reserved != tc.reserved {
 				t.Fatalf("worker state mismatch: released=%d payment=%s ticket=%s reserved=%d", released, paymentStatus, ticketStatus, reserved)
+			}
+			if safe, err := orderService.CheckCheckoutAttemptRelease(ctx, attemptID, recoveryKey); err != nil || safe != (tc.providerStatus == "canceled") {
+				t.Fatalf("release disagrees with provider reconciliation: safe=%v err=%v provider=%s", safe, err, tc.providerStatus)
 			}
 		})
 	}

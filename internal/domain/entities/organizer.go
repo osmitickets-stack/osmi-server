@@ -74,7 +74,7 @@ func (o *Organizer) IsRejected() bool {
 
 // CanCreateEvents verifica si el organizador puede crear eventos
 func (o *Organizer) CanCreateEvents() bool {
-	return o.IsActive && o.IsVerified()
+	return o.IsActive && o.ApprovalStatus == "approved" && o.IsVerified()
 }
 
 // HasCompleteProfile verifica si el organizador tiene perfil completo

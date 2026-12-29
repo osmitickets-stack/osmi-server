@@ -18,16 +18,19 @@ import (
 )
 
 const (
-	region          = "us-east-1"
-	queueWait       = 20
-	queueVisibility = 90
-	receiveBeat     = "/tmp/osmi-email-receive.heartbeat"
-	dispatchBeat    = "/tmp/osmi-email-dispatch.heartbeat"
+	region            = "us-east-1"
+	queueWait         = 20
+	queueVisibility   = 90
+	receiveBeat       = "/tmp/osmi-email-receive.heartbeat"
+	dispatchBeat      = "/tmp/osmi-email-dispatch.heartbeat"
+	registrationBeat  = "/tmp/osmi-email-registration.heartbeat"
+	guestPurchaseBeat = "/tmp/osmi-email-guest-purchase.heartbeat"
 )
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--health" {
-		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) {
+		guestHealthy := os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") != "true" || heartbeatFresh(guestPurchaseBeat)
+		if heartbeatFresh(receiveBeat) && heartbeatFresh(dispatchBeat) && heartbeatFresh(registrationBeat) && guestHealthy {
 			return
 		}
 		os.Exit(1)
@@ -68,6 +71,19 @@ func main() {
 	}
 	dispatcher := email.NewTicketEmailDispatcher(database.Pool, sender)
 	go dispatchLoop(ctx, outbox, dispatcher)
+	go registrationChallengeLoop(ctx, email.NewRegistrationChallengeDispatcher(database.Pool, sender))
+	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
+		dispatcher := email.NewGuestPurchaseDispatcher(database.Pool, sender)
+		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
+			dispatcher.EnableBuyerSupport()
+		}
+		go guestPurchaseRecoveryLoop(ctx, dispatcher)
+	}
+	if refundDispatchEnabled() {
+		go refundNoticeLoop(ctx, email.NewRefundNoticeOutbox(database.Pool),
+			email.NewRefundNoticeDispatcher(database.Pool, sender),
+			email.NewRefundGuestDispatcher(database.Pool, sender))
+	}
 	for {
 		if err := receiveEvents(ctx, queue, queueURL, outbox); err != nil {
 			log.Printf("SES event receive failed: %T", err)
@@ -76,6 +92,113 @@ func main() {
 			writeHeartbeat(receiveBeat)
 		}
 	}
+}
+
+func refundDispatchEnabled() bool {
+	return os.Getenv("OSMI_TICKET_REFUNDS_ENABLED") == "true"
+}
+
+func guestPurchaseRecoveryLoop(ctx context.Context, dispatcher *email.GuestPurchaseDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := runGuestPurchaseCycle(ctx, dispatcher); err != nil {
+			log.Printf("guest purchase recovery dispatch failed: %T", err)
+		} else {
+			writeHeartbeat(guestPurchaseBeat)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runGuestPurchaseCycle(ctx context.Context, dispatcher *email.GuestPurchaseDispatcher) error {
+	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := dispatcher.Maintain(runCtx); err != nil {
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		processed, err := dispatcher.ProcessOne(runCtx)
+		if err != nil || !processed {
+			return err
+		}
+	}
+	return nil
+}
+
+func registrationChallengeLoop(ctx context.Context, dispatcher *email.RegistrationChallengeDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		healthy := true
+		if err := dispatcher.HoldExpiredLeases(runCtx); err != nil {
+			log.Printf("registration challenge lease maintenance failed: %T", err)
+			healthy = false
+		}
+		for i := 0; i < 10; i++ {
+			processed, err := dispatcher.ProcessOne(runCtx)
+			if err != nil {
+				log.Printf("registration challenge dispatch failed: %T", err)
+				healthy = false
+			}
+			if !processed {
+				break
+			}
+		}
+		if healthy {
+			writeHeartbeat(registrationBeat)
+		}
+		cancel()
+		<-ticker.C
+	}
+}
+
+func refundNoticeLoop(ctx context.Context, outbox *email.RefundNoticeOutbox, dispatcher *email.RefundNoticeDispatcher, guest *email.RefundGuestDispatcher) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		guestCtx, stopGuest := context.WithTimeout(ctx, 45*time.Second)
+		if err := runRefundGuestCycle(guestCtx, guest); err != nil {
+			log.Printf("refund guest email cycle failed: %T", err)
+		}
+		stopGuest()
+		runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		if err := outbox.HoldExpiredLeases(runCtx); err != nil {
+			log.Printf("refund notice lease maintenance failed: %T", err)
+		}
+		for i := 0; i < 10; i++ {
+			processed, err := dispatcher.ProcessOne(runCtx)
+			if err != nil {
+				log.Printf("refund notice dispatch failed: %T", err)
+			}
+			if !processed {
+				break
+			}
+		}
+		cancel()
+		<-ticker.C
+	}
+}
+
+func runRefundGuestCycle(ctx context.Context, guest *email.RefundGuestDispatcher) error {
+	if err := guest.HoldExpiredLeases(ctx); err != nil {
+		return err
+	}
+	for i := 0; i < 10; i++ {
+		processed, err := guest.ProcessOne(ctx)
+		if err != nil {
+			return err
+		}
+		if !processed {
+			return nil
+		}
+	}
+	return nil
 }
 
 func newSingleAttemptSESClient(config aws.Config) *sesv2.Client {
@@ -107,7 +230,7 @@ func dispatchLoop(ctx context.Context, outbox *email.TicketEmailOutbox, dispatch
 		for i := 0; i < 10; i++ {
 			processed, err := dispatcher.ProcessOne(runCtx)
 			if err != nil {
-				log.Printf("ticket email dispatch: %v", err)
+				log.Printf("ticket email dispatch failed: %T", err)
 			}
 			if !processed {
 				break

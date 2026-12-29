@@ -18,7 +18,13 @@ COUNTS_SQL = (
     "(SELECT count(*) FROM notifications.ticket_email_jobs "
     "WHERE status IN ('exhausted','rejected','acceptance_unknown')) , "
     "(SELECT count(*) FROM notifications.ticket_email_attempts "
-    "WHERE status='transport_failed' AND created_at >= now()-interval '10 minutes')"
+    "WHERE status='transport_failed' AND created_at >= now()-interval '10 minutes') , "
+    "(SELECT count(*) FROM auth.customer_registration_challenges c "
+    "LEFT JOIN auth.customer_registration_send_attempts a ON a.id=c.attempt_id "
+    "WHERE c.delivery_status='acceptance_unknown' "
+    "OR (c.expires_at>now() AND ((c.delivery_status IN ('pending','preparing') "
+    "AND c.updated_at<now()-interval '2 minutes') "
+    "OR a.status IN ('bounced','complained','rejected'))))"
 )
 
 
@@ -32,7 +38,7 @@ def run_command(args: list[str]) -> str:
     return result.stdout.strip()
 
 
-def collect(run: Callable[[list[str]], str] = run_command) -> tuple[bool, tuple[int, int] | None]:
+def collect(run: Callable[[list[str]], str] = run_command) -> tuple[bool, tuple[int, int, int] | None]:
     worker_ok = False
     try:
         worker_ok = run([
@@ -50,25 +56,27 @@ def collect(run: Callable[[list[str]], str] = run_command) -> tuple[bool, tuple[
             "-d", "osmidb", "-At", "-F", "|", "-c", COUNTS_SQL,
         ])
         parts = raw.split("|")
-        if len(parts) == 2 and all(part.isascii() and part.isdecimal() for part in parts):
-            counts = (int(parts[0]), int(parts[1]))
+        if len(parts) == 3 and all(part.isascii() and part.isdecimal() for part in parts):
+            counts = (int(parts[0]), int(parts[1]), int(parts[2]))
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         pass
     return worker_ok and counts is not None, counts
 
 
-def metric_data(healthy: bool, counts: tuple[int, int] | None) -> list[dict]:
+def metric_data(healthy: bool, counts: tuple[int, int, int] | None) -> list[dict]:
     data = [{
         "MetricName": "PipelineHealthy", "Dimensions": DIMENSIONS,
         "Value": 1 if healthy else 0, "Unit": "Count",
     }]
     if counts is not None:
-        undelivered, transport_failures = counts
+        undelivered, transport_failures, registration_attention = counts
         data.extend([
             {"MetricName": "UndeliveredJobs", "Dimensions": DIMENSIONS,
              "Value": undelivered, "Unit": "Count"},
             {"MetricName": "TransportFailures10m", "Dimensions": DIMENSIONS,
              "Value": transport_failures, "Unit": "Count"},
+            {"MetricName": "RegistrationChallengesNeedingAttention", "Dimensions": DIMENSIONS,
+             "Value": registration_attention, "Unit": "Count"},
         ])
     return data
 

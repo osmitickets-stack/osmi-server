@@ -17,6 +17,9 @@ services:
       SES_EVENTS_QUEUE_URL: "${SES_EVENTS_QUEUE_URL:?set the CloudFormation queue URL}"
       AWS_REGION: us-east-1
       AWS_EC2_METADATA_V1_DISABLED: "true"
+      OSMI_TICKET_REFUNDS_ENABLED: "${OSMI_TICKET_REFUNDS_ENABLED:-false}"
+      OSMI_GUEST_PURCHASE_RECOVERY_ENABLED: "${OSMI_GUEST_PURCHASE_RECOVERY_ENABLED:-false}"
+      OSMI_BUYER_SUPPORT_ENABLED: "${OSMI_BUYER_SUPPORT_ENABLED:-false}"
     entrypoint: ["/app/email-worker"]
     read_only: true
     tmpfs:

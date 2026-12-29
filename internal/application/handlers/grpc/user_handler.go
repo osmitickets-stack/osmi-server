@@ -3,14 +3,18 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	userdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/user"
 	"github.com/osmitickets-stack/osmi-server/internal/api/helpers"
 	"github.com/osmitickets-stack/osmi-server/internal/application/services"
+	osmicontext "github.com/osmitickets-stack/osmi-server/internal/context"
+	"github.com/osmitickets-stack/osmi-server/internal/domain/repository"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -21,6 +25,26 @@ type UserHandler struct {
 	osmi.UnimplementedOsmiServiceServer
 	userService *services.UserService
 	jwtSecret   []byte
+	buyerAccess buyerAuthorizer
+}
+
+func (h *UserHandler) SetBuyerAuthorization(access buyerAuthorizer) { h.buyerAccess = access }
+
+func (h *UserHandler) requireUserRecordAccess(ctx context.Context, target string) error {
+	if h.buyerAccess == nil {
+		return status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireAuthenticated(ctx); err != nil {
+		return privateAccessError(err)
+	}
+	actor, _ := osmicontext.GetUserID(ctx)
+	if actor == target {
+		return nil
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err == nil {
+		return nil
+	}
+	return status.Error(codes.NotFound, "record not found")
 }
 
 func NewUserHandler(userService *services.UserService, jwtSecret string) *UserHandler {
@@ -45,45 +69,46 @@ func (h *UserHandler) CreateUser(ctx context.Context, req *osmi.CreateUserReques
 		return nil, status.Error(codes.InvalidArgument, "password must be at least 6 characters")
 	}
 
-	createReq := &userdto.CreateUserRequest{
-		Username: req.Name,
-		Email:    req.Email,
-		Password: req.Password,
-		// Public registration cannot assign staff or administrator privileges.
-		Role: "customer",
+	if h.userService == nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
 	}
+	if err := h.userService.StartCustomerRegistration(ctx, req.Name, req.Email, req.Password); err != nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
+	}
+	// No user ID, role or existence result is returned before mailbox proof.
+	return &osmi.UserResponse{Status: "verification_required"}, nil
+}
 
-	user, err := h.userService.Register(ctx, createReq)
+func (h *UserHandler) ConfirmCustomerRegistration(ctx context.Context, req *osmi.ConfirmCustomerRegistrationRequest) (*osmi.UserResponse, error) {
+	if h.userService == nil || req == nil {
+		return nil, status.Error(codes.Internal, "registration unavailable")
+	}
+	user, err := h.userService.CompleteCustomerRegistration(ctx, req.GetEmail(), req.GetCode())
+	if errors.Is(err, repository.ErrRegistrationChallengeInvalid) {
+		return nil, status.Error(codes.FailedPrecondition, "code unavailable or expired")
+	}
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.Internal, "registration unavailable")
 	}
-
-	roleName := "customer"
-	if user.IsSuperuser {
-		roleName = "admin"
-	} else if user.IsStaff {
-		roleName = "staff"
+	if user == nil {
+		return &osmi.UserResponse{Status: "already_registered"}, nil
 	}
-
-	return &osmi.UserResponse{
-		UserId:    user.PublicID,
-		Status:    "active",
-		Name:      helpers.SafeStringPtr(user.Username),
-		Email:     user.Email,
-		Role:      roleName,
-		CreatedAt: timestamppb.New(user.CreatedAt),
-	}, nil
+	return &osmi.UserResponse{UserId: user.PublicID, Status: "active", Name: user.GetDisplayName(),
+		Email: user.Email, Role: "customer", CreatedAt: timestamppb.New(user.CreatedAt)}, nil
 }
 
 // GetUser obtiene un usuario por ID
 func (h *UserHandler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*osmi.UserResponse, error) {
+	if err := h.requireUserRecordAccess(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
 	if req.UserId == "" {
 		return nil, status.Error(codes.InvalidArgument, "user_id is required")
 	}
 
 	user, err := h.userService.GetUserByPublicID(ctx, req.UserId)
 	if err != nil {
-		return nil, status.Error(codes.NotFound, err.Error())
+		return nil, status.Error(codes.NotFound, "record not found")
 	}
 
 	roleName := "customer"
@@ -92,11 +117,15 @@ func (h *UserHandler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*o
 	} else if user.IsStaff {
 		roleName = "staff"
 	}
+	userStatus := "inactive"
+	if user.IsActive {
+		userStatus = "active"
+	}
 
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
-		Status:    "active",
-		Name:      helpers.SafeStringPtr(user.Username),
+		Status:    userStatus,
+		Name:      user.GetDisplayName(),
 		Email:     user.Email,
 		Role:      roleName,
 		CreatedAt: timestamppb.New(user.CreatedAt),
@@ -105,11 +134,12 @@ func (h *UserHandler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*o
 
 // UpdateUser actualiza la información de un usuario
 func (h *UserHandler) UpdateUser(ctx context.Context, req *osmi.UpdateUserRequest) (*osmi.UserResponse, error) {
+	if err := h.requireUserRecordAccess(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
 	if req.UserId == "" {
 		return nil, status.Error(codes.InvalidArgument, "user_id is required")
 	}
-
-	log.Printf("📝 UpdateUser: userId=%s, name=%v", req.UserId, req.Name)
 
 	updateReq := &userdto.UpdateUserRequest{
 		FirstName:         req.Name, // ✅ name → first_name
@@ -122,7 +152,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *osmi.UpdateUserReques
 
 	user, err := h.userService.UpdateUser(ctx, req.UserId, updateReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.InvalidArgument, "user could not be updated")
 	}
 
 	roleName := "customer"
@@ -135,7 +165,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *osmi.UpdateUserReques
 	return &osmi.UserResponse{
 		UserId:    user.PublicID,
 		Status:    "active",
-		Name:      helpers.SafeStringPtr(user.Username),
+		Name:      user.GetDisplayName(),
 		Email:     user.Email,
 		Role:      roleName,
 		CreatedAt: timestamppb.New(user.CreatedAt),
@@ -163,11 +193,12 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 
 	user, err := h.userService.Authenticate(ctx, req.Email, req.Password)
 	if err != nil {
-		return nil, status.Error(codes.Unauthenticated, err.Error())
+		return nil, status.Error(codes.Unauthenticated, "invalid credentials")
 	}
 
 	expiresAt := time.Now().Add(24 * time.Hour)
 	claims := jwt.MapClaims{
+		"jti":          uuid.NewString(),
 		"user_id":      user.PublicID,
 		"token_type":   "access",
 		"email":        user.Email,
@@ -184,18 +215,13 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 		return nil, status.Error(codes.Internal, "failed to generate token")
 	}
 
-	name := ""
-	if user.Username != nil {
-		name = *user.Username
-	}
-
 	return &osmi.LoginResponse{
 		Token:     tokenString,
 		ExpiresAt: timestamppb.New(expiresAt),
 		User: &osmi.UserResponse{
 			UserId:    user.PublicID,
 			Status:    "active",
-			Name:      name,
+			Name:      user.DisplayName,
 			Email:     user.Email,
 			Role:      user.Role,
 			CreatedAt: timestamppb.New(user.CreatedAt),
@@ -205,13 +231,18 @@ func (h *UserHandler) Login(ctx context.Context, req *osmi.LoginRequest) (*osmi.
 
 // Logout cierra la sesión de un usuario
 func (h *UserHandler) Logout(ctx context.Context, req *osmi.LogoutRequest) (*osmi.Empty, error) {
-	if req.Token == "" {
+	if req.GetToken() == "" {
 		return nil, status.Error(codes.InvalidArgument, "token is required")
 	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	authorization := md.Get("authorization")
+	if len(authorization) != 1 || authorization[0] != "Bearer "+req.GetToken() {
+		return nil, status.Error(codes.PermissionDenied, "current session required")
+	}
 
-	err := h.userService.Logout(ctx, req.Token)
+	err := h.userService.Logout(ctx, req.GetToken())
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "logout unavailable")
 	}
 
 	log.Printf("✅ Logout exitoso")
@@ -226,7 +257,7 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *osmi.RefreshTokenRe
 
 	newToken, expiresAt, err := h.userService.RefreshToken(ctx, req.RefreshToken)
 	if err != nil {
-		return nil, status.Error(codes.Unauthenticated, err.Error())
+		return nil, status.Error(codes.Unauthenticated, "invalid refresh token")
 	}
 
 	return &osmi.RefreshTokenResponse{
@@ -296,12 +327,18 @@ func (h *UserHandler) extractSessionIDFromContext(ctx context.Context) (string, 
 
 // ListUsers lista todos los usuarios
 func (h *UserHandler) ListUsers(ctx context.Context, req *osmi.ListUsersRequest) (*osmi.UserListResponse, error) {
+	if h.buyerAccess == nil {
+		return nil, status.Error(codes.Internal, "authorization unavailable")
+	}
+	if err := h.buyerAccess.RequireSuperuser(ctx); err != nil {
+		return nil, adminAccessError(err)
+	}
 	page := int(req.Page)
 	pageSize := int(req.PageSize)
 
 	users, total, err := h.userService.ListUsers(ctx, page, pageSize)
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, status.Error(codes.Internal, "user list unavailable")
 	}
 
 	pbUsers := make([]*osmi.UserResponse, 0, len(users))

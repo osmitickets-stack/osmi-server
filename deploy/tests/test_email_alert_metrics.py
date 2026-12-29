@@ -13,32 +13,35 @@ spec.loader.exec_module(metrics)
 
 
 class EmailAlertMetricsTests(unittest.TestCase):
-    def test_healthy_worker_and_database_publish_three_aggregate_values(self):
+    def test_healthy_worker_and_database_publish_four_aggregate_values(self):
         commands = []
 
         def read(args):
             commands.append(args)
-            return "running|healthy" if args[1] == "inspect" else "0|2"
+            return "running|healthy" if args[1] == "inspect" else "0|2|1"
 
         healthy, counts = metrics.collect(read)
         values = {item["MetricName"]: item["Value"] for item in metrics.metric_data(healthy, counts)}
         self.assertEqual(values, {"PipelineHealthy": 1, "UndeliveredJobs": 0,
-                                  "TransportFailures10m": 2})
+                                  "TransportFailures10m": 2,
+                                  "RegistrationChallengesNeedingAttention": 1})
         self.assertEqual(len(commands), 2)
         self.assertIn("PGOPTIONS=-c statement_timeout=3000", commands[1])
         self.assertIn("'rejected'", commands[1][-1])
         self.assertIn("'acceptance_unknown'", commands[1][-1])
+        self.assertIn("customer_registration_challenges", commands[1][-1])
         self.assertNotIn("customer_email", repr(commands))
         self.assertNotIn("qr_code", repr(commands))
 
     def test_unhealthy_worker_does_not_hide_outbox_errors(self):
         def read(args):
-            return "running|unhealthy" if args[1] == "inspect" else "1|3"
+            return "running|unhealthy" if args[1] == "inspect" else "1|3|4"
 
         healthy, counts = metrics.collect(read)
         values = {item["MetricName"]: item["Value"] for item in metrics.metric_data(healthy, counts)}
         self.assertEqual(values, {"PipelineHealthy": 0, "UndeliveredJobs": 1,
-                                  "TransportFailures10m": 3})
+                                  "TransportFailures10m": 3,
+                                  "RegistrationChallengesNeedingAttention": 4})
 
     def test_database_error_is_not_reported_as_zero_failures(self):
         def read(args):
@@ -54,7 +57,7 @@ class EmailAlertMetricsTests(unittest.TestCase):
 
     def test_malformed_database_output_is_not_reported_as_zero_failures(self):
         def read(args):
-            return "running|healthy" if args[1] == "inspect" else "bad|0"
+            return "running|healthy" if args[1] == "inspect" else "bad|0|0"
 
         self.assertEqual(metrics.collect(read), (False, None))
 

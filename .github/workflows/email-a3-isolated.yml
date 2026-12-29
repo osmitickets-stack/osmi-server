@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - a3-safe-email-recovery
+      - wip/a5-6-integracion-seguridad
 
 permissions:
   contents: read

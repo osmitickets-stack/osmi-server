@@ -40,15 +40,18 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	createReq := &orderdto.CreateOrderRequest{
-		CustomerID:    req.CustomerId,
-		CustomerEmail: req.CustomerEmail,
-		CustomerName:  req.CustomerName,
-		Items:         items,
+		CheckoutAttemptID:   req.GetCheckoutAttemptId(),
+		CheckoutProof:       req.GetCheckoutProof(),
+		CheckoutRecoveryKey: req.GetCheckoutRecoveryKey(),
+		CustomerID:          req.CustomerId,
+		CustomerEmail:       req.CustomerEmail,
+		CustomerName:        req.CustomerName,
+		Items:               items,
 	}
 
 	order, tickets, err := h.orderService.CreateOrder(ctx, createReq)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, status.Error(codes.FailedPrecondition, "order unavailable; check ticket availability and account details")
 	}
 
 	pbTickets := make([]*osmi.TicketResponse, len(tickets))
@@ -61,11 +64,23 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	return &osmi.OrderResponse{
-		PublicId:    order.PublicID,
-		Status:      order.Status,
-		TotalAmount: order.TotalAmount,
-		Currency:    order.Currency,
-		Tickets:     pbTickets,
-		CreatedAt:   timestamppb.New(order.CreatedAt),
+		PublicId:      order.PublicID,
+		CheckoutProof: order.CheckoutProof,
+		Status:        order.Status,
+		TotalAmount:   order.TotalAmount,
+		Currency:      order.Currency,
+		Tickets:       pbTickets,
+		CreatedAt:     timestamppb.New(order.CreatedAt),
 	}, nil
+}
+
+func (h *OrderHandler) CheckCheckoutAttemptRelease(ctx context.Context, req *osmi.CheckCheckoutAttemptReleaseRequest) (*osmi.CheckCheckoutAttemptReleaseResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "checkout attempt is required")
+	}
+	safe, err := h.orderService.CheckCheckoutAttemptRelease(ctx, req.GetCheckoutAttemptId(), req.GetCheckoutRecoveryKey())
+	if err != nil {
+		return nil, status.Error(codes.Internal, "checkout status unavailable")
+	}
+	return &osmi.CheckCheckoutAttemptReleaseResponse{SafeToStartNew: safe}, nil
 }

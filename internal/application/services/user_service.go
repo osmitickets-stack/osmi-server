@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,40 +17,44 @@ import (
 )
 
 type UserService struct {
-	userRepo     repository.UserRepository
-	customerRepo repository.CustomerRepository
-	sessionRepo  repository.SessionRepository
-	hasher       *security.PasswordHasher
-	jwtService   *security.JWTService
-	redisClient  *cache.RedisClient
+	userRepo         repository.UserRepository
+	registrationRepo repository.CustomerRegistrationRepository
+	sessionRepo      repository.SessionRepository
+	hasher           *security.PasswordHasher
+	jwtService       *security.JWTService
+	redisClient      *cache.RedisClient
 }
 
 func NewUserService(
 	userRepo repository.UserRepository,
-	customerRepo repository.CustomerRepository,
+	registrationRepo repository.CustomerRegistrationRepository,
 	sessionRepo repository.SessionRepository,
 	hasher *security.PasswordHasher,
 	jwtService *security.JWTService,
 	redisClient *cache.RedisClient,
 ) *UserService {
 	return &UserService{
-		userRepo:     userRepo,
-		customerRepo: customerRepo,
-		sessionRepo:  sessionRepo,
-		hasher:       hasher,
-		jwtService:   jwtService,
-		redisClient:  redisClient,
+		userRepo:         userRepo,
+		registrationRepo: registrationRepo,
+		sessionRepo:      sessionRepo,
+		hasher:           hasher,
+		jwtService:       jwtService,
+		redisClient:      redisClient,
 	}
 }
 
 func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserRequest) (*entities.User, error) {
+	if req == nil {
+		return nil, errors.New("registration request is required")
+	}
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if err := s.validateCreateUserRequest(req); err != nil {
 		return nil, fmt.Errorf("invalid request: %w", err)
 	}
 
 	existing, err := s.userRepo.GetByEmail(ctx, req.Email)
 	if err == nil && existing != nil {
-		return nil, errors.New("email already registered")
+		return nil, repository.ErrUserEmailExists
 	}
 	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
 		return nil, fmt.Errorf("failed to check email existence: %w", err)
@@ -100,21 +104,14 @@ func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserReque
 		user.FullName = &fullName
 	}
 
-	role := req.Role
-	if role == "" {
-		role = "customer"
-	}
-	user.SetRole(role)
+	// Public registration cannot grant a role supplied by the client.
+	user.SetRole("customer")
 
 	if req.DateOfBirth != "" {
 		dob, err := time.Parse("2006-01-02", req.DateOfBirth)
 		if err == nil {
 			user.DateOfBirth = &dob
 		}
-	}
-
-	if err := s.userRepo.Create(ctx, user); err != nil {
-		return nil, fmt.Errorf("failed to create user: %w", err)
 	}
 
 	customer := &entities.Customer{
@@ -128,8 +125,8 @@ func (s *UserService) Register(ctx context.Context, req *userdto.CreateUserReque
 		UpdatedAt: now,
 	}
 
-	if err := s.customerRepo.Create(ctx, customer); err != nil {
-		log.Printf("Warning: failed to create customer profile for user %s: %v", user.PublicID, err)
+	if err := s.registrationRepo.CreateCustomerAccount(ctx, user, customer); err != nil {
+		return nil, fmt.Errorf("failed to create customer account: %w", err)
 	}
 
 	return user, nil
@@ -140,6 +137,7 @@ type AuthResponse struct {
 	PublicID    string
 	Email       string
 	Username    *string
+	DisplayName string
 	Role        string
 	IsStaff     bool
 	IsSuperuser bool
@@ -148,6 +146,7 @@ type AuthResponse struct {
 
 // Authenticate verifica credenciales y devuelve el usuario autenticado
 func (s *UserService) Authenticate(ctx context.Context, email, password string) (*AuthResponse, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 
 	if email == "" || password == "" {
 		return nil, errors.New("email and password are required")
@@ -170,15 +169,10 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	}
 
 	if !s.hasher.VerifyPassword(user.PasswordHash, password) {
-		user.FailedLoginAttempts++
-		user.UpdatedAt = time.Now()
-		_ = s.userRepo.Update(ctx, user)
+		_ = s.userRepo.IncrementFailedAttempts(ctx, user.ID)
 		return nil, errors.New("invalid credentials")
 	}
 
-	user.FailedLoginAttempts = 0
-	user.UpdatedAt = time.Now()
-	_ = s.userRepo.Update(ctx, user)
 	_ = s.userRepo.UpdateLastLogin(ctx, user.ID, "")
 
 	role := "customer"
@@ -192,6 +186,7 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 		PublicID:    user.PublicID,
 		Email:       user.Email,
 		Username:    user.Username,
+		DisplayName: user.GetDisplayName(),
 		Role:        role,
 		IsStaff:     user.IsStaff,
 		IsSuperuser: user.IsSuperuser,
@@ -294,7 +289,7 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 	}
 
 	claims, err := s.jwtService.ValidateToken(token)
-	if err != nil {
+	if err != nil || claims.TokenType != "access" {
 		return errors.New("invalid token")
 	}
 
@@ -303,12 +298,14 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 	if ttl <= 0 {
 		return errors.New("token already expired")
 	}
+	if s.redisClient == nil {
+		return errors.New("logout unavailable: token revocation store is unavailable")
+	}
 
 	if err := s.redisClient.AddToBlacklist(ctx, token, ttl); err != nil {
 		return fmt.Errorf("failed to blacklist token: %w", err)
 	}
 
-	log.Printf("🔐 Token blacklisted para user_id: %s, expira en: %v", claims.UserID, ttl)
 	return nil
 }
 
@@ -317,14 +314,15 @@ func (s *UserService) RefreshToken(ctx context.Context, oldToken string) (string
 	if err != nil {
 		return "", time.Time{}, errors.New("invalid token")
 	}
-
-	expiresAt := time.Now().Add(24 * time.Hour)
-	newToken, err := s.jwtService.GenerateAccessToken(claims.UserID)
-	if err != nil {
-		return "", time.Time{}, err
+	if claims.TokenType != "refresh" {
+		return "", time.Time{}, errors.New("invalid refresh token")
 	}
 
-	return newToken, expiresAt, nil
+	user, err := s.userRepo.GetByPublicID(ctx, claims.UserID)
+	if err != nil || user == nil || !user.CanLogin() {
+		return "", time.Time{}, errors.New("account unavailable")
+	}
+	return s.jwtService.GenerateAccessToken(claims.UserID)
 }
 
 func (s *UserService) LogoutAll(ctx context.Context, userID int64) error {
@@ -397,8 +395,6 @@ func (s *UserService) ListUsers(ctx context.Context, page, pageSize int) ([]*ent
 }
 
 func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *userdto.UpdateUserRequest) (*entities.User, error) {
-	log.Printf("📝 UpdateUser service: publicID=%s", publicID)
-
 	user, err := s.userRepo.GetByPublicID(ctx, publicID)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
@@ -408,7 +404,6 @@ func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *user
 	}
 
 	if req.FirstName != nil && *req.FirstName != "" {
-		log.Printf("📝 Actualizando username de '%s' a '%s'", *user.Username, *req.FirstName)
 		user.Username = req.FirstName
 	}
 
@@ -434,6 +429,5 @@ func (s *UserService) UpdateUser(ctx context.Context, publicID string, req *user
 		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 
-	log.Printf("✅ Usuario actualizado correctamente")
 	return user, nil
 }

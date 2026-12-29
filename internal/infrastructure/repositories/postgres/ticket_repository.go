@@ -62,6 +62,9 @@ func (r *TicketRepository) handleError(err error, context string) error {
 
 // Find busca tickets según los criterios del filtro (CON JOINS)
 func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFilter) ([]*entities.Ticket, int64, error) {
+	const buyerHistory = `t.status IN ('sold','checked_in','cancelled','refunded') AND EXISTS (
+	    SELECT 1 FROM billing.orders history_order WHERE history_order.id = t.order_id
+	      AND history_order.payment_status IN ('paid','partially_refunded','refunded'))`
 	baseQuery := `
     SELECT 
         t.id, t.public_uuid, t.ticket_type_id, t.event_id, t.customer_id, t.order_id,
@@ -75,11 +78,17 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
         t.created_at, t.updated_at,
         COALESCE(e.name, '') as event_name,
         COALESCE(e.venue_name, '') as location,
-        COALESCE(c.name, '') as category_name
+        COALESCE(c.name, '') as category_name,
+        COALESCE(tt.name, ''), e.starts_at, COALESCE(e.timezone, ''),
+        COALESCE(holder.full_name, ''), COALESCE((` + buyerHistory + `), false),
+        EXISTS(SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id = t.id),
+        COALESCE(o.payment_status, '')
     FROM ticketing.tickets t
-    LEFT JOIN ticketing.events e ON t.event_id = e.id   -- 🔥 CORREGIDO: e.id, no e.public_uuid
+    LEFT JOIN ticketing.events e ON t.event_id = e.id
     LEFT JOIN ticketing.ticket_types tt ON t.ticket_type_id = tt.id
-    LEFT JOIN ticketing.categories c ON c.event_id = e.public_uuid
+    LEFT JOIN ticketing.categories c ON c.id = e.primary_category_id
+    LEFT JOIN crm.customers holder ON holder.id = t.customer_id
+    LEFT JOIN billing.orders o ON o.id = t.order_id
     WHERE 1=1
 
 `
@@ -90,6 +99,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 
 	// Aplicar filtros
 	if filter != nil {
+		if filter.PaidHistoryOnly {
+			conditions = append(conditions, buyerHistory)
+		}
 		// Filtro por IDs
 		if len(filter.IDs) > 0 {
 			conditions = append(conditions, fmt.Sprintf("t.id = ANY(@id_%d)", argPos))
@@ -249,7 +261,7 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			}
 		}
 
-		baseQuery += fmt.Sprintf(" ORDER BY t.%s %s", sortBy, sortOrder)
+		baseQuery += fmt.Sprintf(" ORDER BY t.%s %s, t.id %s", sortBy, sortOrder, sortOrder)
 
 		// Paginación
 		if filter.Limit > 0 {
@@ -262,7 +274,7 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			args["offset"] = filter.Offset
 		}
 	} else {
-		baseQuery += " ORDER BY t.created_at DESC LIMIT 20"
+		baseQuery += " ORDER BY t.created_at DESC, t.id DESC LIMIT 20"
 	}
 
 	// Ejecutar query
@@ -282,7 +294,6 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 		var checkedInAt, reservedAt, reservationExpiresAt, soldAt, cancelledAt, refundedAt, lastValidatedAt *time.Time
 		var transferredFrom *int64
 		var transferToken *string
-		var eventName, location, categoryName string
 
 		err = rows.Scan(
 			&ticket.ID, &ticket.PublicID, &ticket.TicketTypeID, &ticket.EventID, &ticket.CustomerID, &ticket.OrderID,
@@ -294,7 +305,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 			&ticket.ValidationCount, &lastValidatedAt,
 			&soldAt, &cancelledAt, &refundedAt,
 			&ticket.CreatedAt, &ticket.UpdatedAt,
-			&eventName, &location, &categoryName,
+			&ticket.EventName, &ticket.Location, &ticket.CategoryName,
+			&ticket.TicketTypeName, &ticket.EventStartsAt, &ticket.EventTimezone,
+			&ticket.HolderName, &ticket.PaidHistory, &ticket.RefundHeld, &ticket.OrderPaymentStatus,
 		)
 		if err != nil {
 			return nil, 0, r.handleError(err, "failed to scan ticket row")
@@ -319,6 +332,9 @@ func (r *TicketRepository) Find(ctx context.Context, filter *repository.TicketFi
 		ticket.CancelledAt = cancelledAt
 		ticket.RefundedAt = refundedAt
 		tickets = append(tickets, &ticket)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, r.handleError(err, "failed to read tickets")
 	}
 
 	return tickets, total, nil
@@ -661,25 +677,20 @@ func (r *TicketRepository) ReleaseReservation(ctx context.Context, ticketID int6
 }
 
 // Transfer transfiere un ticket a otro cliente
-func (r *TicketRepository) Transfer(ctx context.Context, ticketID int64, toCustomerID int64, transferToken string) error {
-	// Obtener el customer_id actual
-	var fromCustomerID int64
-	err := r.db.QueryRow(ctx, `SELECT customer_id FROM ticketing.tickets WHERE id = $1`, ticketID).Scan(&fromCustomerID)
-	if err != nil {
-		return r.handleError(err, "failed to get current customer")
-	}
-
+func (r *TicketRepository) Transfer(ctx context.Context, ticketID int64, ownerCustomerID int64, toCustomerID int64, transferToken string, newCredential string) error {
 	query := `
         UPDATE ticketing.tickets 
         SET customer_id = $1, 
             transferred_from = $2, 
             transferred_at = NOW(),
             transfer_token = $3,
+            qr_code_data = $5,
             status = 'sold',
             updated_at = NOW()
-        WHERE id = $4 AND status = 'sold'
+        WHERE id = $4 AND customer_id = $2 AND status = 'sold'
+          AND NOT EXISTS (SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=ticketing.tickets.id)
     `
-	cmdTag, err := r.db.Exec(ctx, query, toCustomerID, fromCustomerID, transferToken, ticketID)
+	cmdTag, err := r.db.Exec(ctx, query, toCustomerID, ownerCustomerID, transferToken, ticketID, newCredential)
 
 	if err != nil {
 		return r.handleError(err, "failed to transfer ticket")
@@ -733,6 +744,13 @@ func (r *TicketRepository) Refund(ctx context.Context, ticketID int64) error {
 	}
 
 	return nil
+}
+
+// ValidateTicket valida un ticket por código y hash secreto
+func (r *TicketRepository) IsRefundHeld(ctx context.Context, ticketID int64) (bool, error) {
+	var held bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing.refund_ticket_holds WHERE ticket_id=$1)`, ticketID).Scan(&held)
+	return held, err
 }
 
 // ValidateTicket valida un ticket por código y hash secreto
@@ -1135,6 +1153,7 @@ func (r *TicketRepository) CheckInTx(
 		WHERE id = $5
 		  AND status = 'sold'
 		  AND checked_in_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM billing.refund_ticket_holds h WHERE h.ticket_id=ticketing.tickets.id)
 	`
 
 	cmdTag, err := tx.Exec(

@@ -332,10 +332,15 @@ func (s *EventService) GetEvent(ctx context.Context, eventID string) (*entities.
 		return nil, fmt.Errorf("event not found: %w", err)
 	}
 
-	// Incrementar contador de vistas (no crítico, no detenemos la operación si falla)
-	event.ViewCount++
-	event.UpdatedAt = time.Now()
-	_ = s.eventRepo.Update(ctx, event)
+	// A read must not rewrite a stale copy of the event's business fields.
+	// Recording a view is best effort and uses only an atomic counter update.
+	if counter, ok := s.eventRepo.(interface {
+		IncrementViewCount(context.Context, int64) (int, error)
+	}); ok {
+		if count, err := counter.IncrementViewCount(ctx, event.ID); err == nil {
+			event.ViewCount = count
+		}
+	}
 
 	return event, nil
 }
@@ -344,6 +349,9 @@ func (s *EventService) GetEvent(ctx context.Context, eventID string) (*entities.
 func (s *EventService) ListEvents(ctx context.Context, filter eventdto.EventFilter, pagination commondto.Pagination) ([]*entities.Event, int64, error) {
 	// Convertir filter a map para el repositorio
 	dbFilter := make(map[string]interface{})
+	if filter.PublicOnly {
+		dbFilter["public_only"] = true
+	}
 
 	if filter.Search != "" {
 		dbFilter["search"] = filter.Search
@@ -395,6 +403,16 @@ func (s *EventService) ListEvents(ctx context.Context, filter eventdto.EventFilt
 	}
 
 	return events, total, nil
+}
+
+func (s *EventService) ActiveTicketCounts(ctx context.Context, events []*entities.Event) (map[int64]int64, error) {
+	ids := make([]int64, 0, len(events))
+	for _, event := range events {
+		if event != nil {
+			ids = append(ids, event.ID)
+		}
+	}
+	return s.eventRepo.ActiveTicketCounts(ctx, ids)
 }
 
 // GetEventStats obtiene estadísticas de un evento

@@ -2,6 +2,7 @@ package security
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -12,6 +13,8 @@ import (
 )
 
 const ticketCredentialVersion = "OSMI1"
+const rotatedTicketCredentialVersion = "OSMI2"
+const buyerSupportCredentialVersion = "OSMI-SUPPORT1"
 
 var (
 	ErrInvalidTicketCredential       = errors.New("invalid ticket credential")
@@ -82,22 +85,62 @@ func (s *TicketCredentialService) Sign(ticketPublicID string) (string, error) {
 		base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
-func (s *TicketCredentialService) Verify(
-	credential string,
-) (string, error) {
+// SignFresh creates a new credential for an existing ticket after a transfer.
+// The random nonce makes the signature distinct from every previous QR.
+func (s *TicketCredentialService) SignFresh(ticketPublicID string) (string, error) {
+	ticketID, err := uuid.Parse(strings.TrimSpace(ticketPublicID))
+	if err != nil {
+		return "", ErrInvalidTicketCredential
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("create ticket nonce: %w", err)
+	}
+	payload := rotatedTicketCredentialVersion + "." + s.activeKeyID + "." + ticketID.String() + "." + base64.RawURLEncoding.EncodeToString(nonce)
+	return payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload)), nil
+}
+
+// SignBuyerSupport signs a database alias, not a public ticket ID.
+func (s *TicketCredentialService) SignBuyerSupport(alias string) (string, error) {
+	id, err := uuid.Parse(alias)
+	if err != nil || id == uuid.Nil || id.String() != alias {
+		return "", ErrInvalidTicketCredential
+	}
+	payload := s.canonicalPayload(buyerSupportCredentialVersion, s.activeKeyID, alias)
+	return payload + "." + base64.RawURLEncoding.EncodeToString(s.sign(payload)), nil
+}
+
+func IsBuyerSupportCredential(credential string) bool {
+	return strings.HasPrefix(credential, buyerSupportCredentialVersion+".")
+}
+
+func (s *TicketCredentialService) VerifyBuyerSupport(credential string) (string, error) {
+	return s.verify(credential, true)
+}
+
+func (s *TicketCredentialService) Verify(credential string) (string, error) {
+	return s.verify(credential, false)
+}
+
+func (s *TicketCredentialService) verify(credential string, support bool) (string, error) {
 	parts := strings.Split(strings.TrimSpace(credential), ".")
 
-	if len(parts) != 4 {
+	if len(parts) != 4 && len(parts) != 5 {
 		return "", ErrInvalidTicketCredential
 	}
 
 	version := parts[0]
 	keyID := parts[1]
 	rawTicketID := parts[2]
-	rawSignature := parts[3]
+	rawSignature := parts[len(parts)-1]
 
-	if version != ticketCredentialVersion {
+	if (support && version != buyerSupportCredentialVersion) ||
+		(!support && version != ticketCredentialVersion && version != rotatedTicketCredentialVersion) {
 		return "", ErrUnsupportedCredentialVersion
+	}
+	if (version == rotatedTicketCredentialVersion && len(parts) != 5) ||
+		(version != rotatedTicketCredentialVersion && len(parts) != 4) {
+		return "", ErrInvalidTicketCredential
 	}
 
 	if keyID != s.activeKeyID {
@@ -140,6 +183,13 @@ func (s *TicketCredentialService) Verify(
 		keyID,
 		ticketID.String(),
 	)
+	if version == rotatedTicketCredentialVersion {
+		nonce, err := base64.RawURLEncoding.DecodeString(parts[3])
+		if err != nil || len(nonce) != 16 || base64.RawURLEncoding.EncodeToString(nonce) != parts[3] {
+			return "", ErrInvalidTicketCredential
+		}
+		payload += "." + parts[3]
+	}
 
 	expectedSignature := s.sign(payload)
 

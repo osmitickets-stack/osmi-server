@@ -70,6 +70,49 @@ func TestSESAPISendsTicketMIMEWithAttempt(t *testing.T) {
 	}
 }
 
+func TestSESAPISendsRefundNoticeWithoutQR(t *testing.T) {
+	t.Setenv("SES_CONFIGURATION_SET", "osmi-transactional-prod")
+	t.Setenv("SMTP_FROM", "boletos@myosmi.com")
+	api := &fakeSESAPI{messageID: "ses-notice-test"}
+	sender := NewSESAPIClient(api)
+	attempt := uuid.New()
+	id, err := sender.SendRefundNotice("buyer@example.invalid", "Estado de devolución", "Folio sintético: aprobado; no confirmado.", attempt)
+	if err != nil || id != "ses-notice-test" || !api.deadline || api.input == nil {
+		t.Fatalf("simulated refund notice failed: %v", err)
+	}
+	if api.input.Content == nil || api.input.Content.Simple == nil || api.input.Content.Raw != nil ||
+		aws.ToString(api.input.Content.Simple.Body.Text.Data) != "Folio sintético: aprobado; no confirmado." ||
+		len(api.input.EmailTags) != 1 || aws.ToString(api.input.EmailTags[0].Value) != attempt.String() {
+		t.Fatal("refund notice SES payload or correlation tag is incorrect")
+	}
+	if strings.Contains(aws.ToString(api.input.Content.Simple.Body.Text.Data), "qr_code") {
+		t.Fatal("refund notice exposed a ticket credential")
+	}
+}
+
+func TestSESAPISendsRegistrationChallengeOnlyToMailbox(t *testing.T) {
+	t.Setenv("SES_CONFIGURATION_SET", "osmi-transactional-prod")
+	t.Setenv("SMTP_FROM", "boletos@myosmi.com")
+	api := &fakeSESAPI{messageID: "ses-registration-test"}
+	sender := NewSESAPIClient(api)
+	attempt := uuid.New()
+	code := strings.Repeat("x", 43)
+	id, err := sender.SendCustomerRegistrationChallenge("buyer@example.invalid", code, attempt)
+	if err != nil || id != "ses-registration-test" || !api.deadline || api.input == nil {
+		t.Fatalf("simulated registration send failed: %v", err)
+	}
+	if len(api.input.Destination.ToAddresses) != 1 || api.input.Destination.ToAddresses[0] != "buyer@example.invalid" ||
+		aws.ToString(api.input.ConfigurationSetName) != "osmi-transactional-prod" ||
+		aws.ToString(api.input.EmailTags[0].Value) != attempt.String() {
+		t.Fatal("registration envelope or opaque attempt tag incorrect")
+	}
+	body := aws.ToString(api.input.Content.Simple.Body.Text.Data)
+	if !strings.Contains(body, code) || strings.Contains(body, "qr_code") || strings.Contains(body, "payment_intent") ||
+		strings.Contains(aws.ToString(api.input.EmailTags[0].Value), code) {
+		t.Fatal("registration message leaked private ticket/payment data or omitted code")
+	}
+}
+
 func TestSESAPIFailureDoesNotExposeRecipient(t *testing.T) {
 	t.Setenv("SES_CONFIGURATION_SET", "osmi-transactional-prod")
 	t.Setenv("SMTP_FROM", "boletos@myosmi.com")

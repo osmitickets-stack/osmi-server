@@ -6,6 +6,7 @@ import (
 	"log"
 
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
+	"github.com/osmitickets-stack/osmi-server/internal/application/services"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -21,6 +22,16 @@ type Handler struct {
 	orderHandler      *OrderHandler
 	paymentHandler    *PaymentHandler
 	webhookHandler    *WebhookHandler
+	refundHandler     *TicketRefundHandler
+	guestRecovery     *services.GuestPurchaseRecovery
+	buyerSupport      *services.BuyerSupport
+}
+
+// Refund endpoints remain unavailable until explicitly wired by the server.
+func (h *Handler) SetTicketRefundHandler(refund *TicketRefundHandler) { h.refundHandler = refund }
+
+func (h *Handler) ListMyOrganizers(ctx context.Context, req *osmi.Empty) (*osmi.MyOrganizerListResponse, error) {
+	return h.eventHandler.ListMyOrganizers(ctx, req)
 }
 
 func NewHandler(
@@ -157,6 +168,10 @@ func (h *Handler) CreateUser(ctx context.Context, req *osmi.CreateUserRequest) (
 	return h.userHandler.CreateUser(ctx, req)
 }
 
+func (h *Handler) ConfirmCustomerRegistration(ctx context.Context, req *osmi.ConfirmCustomerRegistrationRequest) (*osmi.UserResponse, error) {
+	return h.userHandler.ConfirmCustomerRegistration(ctx, req)
+}
+
 func (h *Handler) GetUser(ctx context.Context, req *osmi.GetUserRequest) (*osmi.UserResponse, error) {
 	return h.userHandler.GetUser(ctx, req)
 }
@@ -217,6 +232,10 @@ func (h *Handler) HealthCheck(ctx context.Context, req *osmi.Empty) (*osmi.Healt
 // ============ ORDERS ============
 func (h *Handler) CreateOrder(ctx context.Context, req *osmi.CreateOrderRequest) (*osmi.OrderResponse, error) {
 	return h.orderHandler.CreateOrder(ctx, req)
+}
+
+func (h *Handler) CheckCheckoutAttemptRelease(ctx context.Context, req *osmi.CheckCheckoutAttemptReleaseRequest) (*osmi.CheckCheckoutAttemptReleaseResponse, error) {
+	return h.orderHandler.CheckCheckoutAttemptRelease(ctx, req)
 }
 
 // ============ PAYMENTS ============

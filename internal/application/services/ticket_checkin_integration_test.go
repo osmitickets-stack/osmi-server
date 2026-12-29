@@ -38,8 +38,11 @@ func newCheckInTestService(
 	pool := requireIntegrationDB(t)
 
 	// Extra safeguard: this marker is created ONLY on the isolated check-in DB.
-	var marker string
-	if err := pool.QueryRow(context.Background(), `SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&marker); err != nil || marker != "osmi-checkin-isolated-v1" {
+	var guarded bool
+	if err := pool.QueryRow(context.Background(), `SELECT marker='osmi-checkin-isolated-v1' AND current_database()='osmidb_test'
+  OR marker='osmi-a56-isolated-v1' AND current_database()='osmidb_a56'
+    AND EXISTS(SELECT 1 FROM public.schema_migrations WHERE version=32 AND NOT dirty)
+FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&guarded); err != nil || !guarded {
 		t.Fatalf("REFUSING integration check-in writes: isolated database guard missing or invalid: %v", err)
 	}
 
@@ -83,8 +86,11 @@ func createCheckInFixture(
 	t.Helper()
 
 	pool := requireIntegrationDB(t)
-	var marker string
-	if err := pool.QueryRow(context.Background(), `SELECT marker FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&marker); err != nil || marker != "osmi-checkin-isolated-v1" {
+	var guarded bool
+	if err := pool.QueryRow(context.Background(), `SELECT marker='osmi-checkin-isolated-v1' AND current_database()='osmidb_test'
+  OR marker='osmi-a56-isolated-v1' AND current_database()='osmidb_a56'
+    AND EXISTS(SELECT 1 FROM public.schema_migrations WHERE version=32 AND NOT dirty)
+FROM public.osmi_checkin_test_guard LIMIT 1`).Scan(&guarded); err != nil || !guarded {
 		t.Fatalf("REFUSING check-in fixture writes: isolated database guard missing or invalid: %v", err)
 	}
 

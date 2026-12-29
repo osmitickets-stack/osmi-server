@@ -15,6 +15,7 @@ type OrganizerRepository interface {
 	Create(ctx context.Context, organizer *entities.Organizer) error
 	FindByID(ctx context.Context, id int64) (*entities.Organizer, error)
 	FindByPublicID(ctx context.Context, publicID string) (*entities.Organizer, error)
+	FindByUserID(ctx context.Context, userID int64) ([]*entities.Organizer, error)
 	FindBySlug(ctx context.Context, slug string) (*entities.Organizer, error)
 	Update(ctx context.Context, organizer *entities.Organizer) error
 	Delete(ctx context.Context, id int64) error

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 type JWTService struct {
@@ -27,17 +28,21 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-func (s *JWTService) GenerateAccessToken(userID string) (string, error) {
+func (s *JWTService) GenerateAccessToken(userID string) (string, time.Time, error) {
+	now := time.Now()
+	expiresAt := jwt.NewNumericDate(now.Add(s.accessExpiry))
 	claims := &Claims{
 		UserID:    userID,
 		TokenType: "access",
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.accessExpiry)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ID:        uuid.NewString(),
+			ExpiresAt: expiresAt,
+			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(s.secretKey)
+	signed, err := token.SignedString(s.secretKey)
+	return signed, expiresAt.Time, err
 }
 
 func (s *JWTService) GenerateRefreshToken(userID string) (string, error) {
@@ -58,7 +63,7 @@ func (s *JWTService) ValidateToken(tokenString string) (*Claims, error) {
 
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
 		return s.secretKey, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 
 	if err != nil {
 		log.Printf("❌ JWT validation failed")
