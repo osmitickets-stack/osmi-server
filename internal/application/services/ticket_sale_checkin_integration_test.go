@@ -84,7 +84,7 @@ func testPaidOrderToCheckIn(t *testing.T, legacyReservation, omitSigner bool) {
 		postgres.NewOrderRepository(pool),
 		postgres.NewTicketRepository(pool),
 		postgres.NewTicketTypeRepository(pool),
-		nil, nil, "", nil, paymentSigner,
+		nil, nil, "", paymentSigner,
 	)
 	payment.SetTicketEmailOutbox(email.NewTicketEmailOutbox(pool))
 	if omitSigner {

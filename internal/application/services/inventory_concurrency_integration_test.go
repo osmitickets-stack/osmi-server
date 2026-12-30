@@ -348,7 +348,7 @@ func TestIntentCreationAndExpiryRaceIntegration(t *testing.T) {
 	service := NewPaymentService(
 		postgres.NewPaymentRepository(pool), postgres.NewOrderRepository(pool),
 		postgres.NewTicketRepository(pool), postgres.NewTicketTypeRepository(pool),
-		nil, provider, "", nil,
+		nil, provider, "",
 	)
 	type intentResult struct {
 		id  string

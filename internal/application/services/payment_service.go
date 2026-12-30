@@ -30,7 +30,6 @@ type PaymentService struct {
 	eventRepo                   repository.EventRepository
 	stripeClient                stripeIntentClient
 	webhookSecret               string
-	emailClient                 *email.SESClient
 	emailOutbox                 *email.TicketEmailOutbox
 	ticketCredential            *security.TicketCredentialService
 	refundReconciliationEnabled bool
@@ -150,7 +149,6 @@ func NewPaymentService(
 	eventRepo repository.EventRepository,
 	stripeClient stripeIntentClient,
 	webhookSecret string,
-	emailClient *email.SESClient,
 	ticketCredential ...*security.TicketCredentialService,
 ) *PaymentService {
 	service := &PaymentService{
@@ -161,7 +159,6 @@ func NewPaymentService(
 		eventRepo:      eventRepo,
 		stripeClient:   stripeClient,
 		webhookSecret:  webhookSecret,
-		emailClient:    emailClient,
 	}
 	if len(ticketCredential) > 0 {
 		service.ticketCredential = ticketCredential[0]

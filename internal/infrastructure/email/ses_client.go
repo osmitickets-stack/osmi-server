@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/mail"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,13 +20,9 @@ import (
 )
 
 type SESClient struct {
-	host     string
-	port     int
-	username string
-	password string
-	from     string
-	replyTo  string
-	api      sesEmailAPI
+	from    string
+	replyTo string
+	api     sesEmailAPI
 }
 
 type sesEmailAPI interface {
@@ -58,24 +53,7 @@ type ticketEmailTemplateData struct {
 	Tickets      []ticketTemplateItem
 }
 
-func NewSESClient() *SESClient {
-	port, _ := strconv.Atoi(os.Getenv("SMTP_PORT"))
-	if port == 0 {
-		port = 587
-	}
-
-	return &SESClient{
-		host:     strings.TrimSpace(os.Getenv("SMTP_HOST")),
-		port:     port,
-		username: strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
-		password: os.Getenv("SMTP_PASSWORD"),
-		from:     strings.TrimSpace(os.Getenv("SMTP_FROM")),
-		replyTo:  strings.TrimSpace(os.Getenv("SMTP_REPLY_TO")),
-	}
-}
-
-// NewSESAPIClient uses the caller's temporary-role AWS configuration. The
-// commercial Server keeps NewSESClient (SMTP) until the API path is verified.
+// NewSESAPIClient uses the caller's AWS configuration for SES API delivery.
 func NewSESAPIClient(api sesEmailAPI) *SESClient {
 	return &SESClient{
 		api:     api,
@@ -84,26 +62,17 @@ func NewSESAPIClient(api sesEmailAPI) *SESClient {
 	}
 }
 
-func (s *SESClient) validateConfig() error {
-	var missing []string
+// ValidateConfig lets the worker check its SES API configuration at startup.
+func (s *SESClient) ValidateConfig() error {
+	if s == nil || s.api == nil {
+		return fmt.Errorf("SES API client is not configured")
+	}
 
-	if s.api == nil && s.host == "" {
-		missing = append(missing, "SMTP_HOST")
-	}
-	if s.api == nil && s.username == "" {
-		missing = append(missing, "SMTP_USERNAME")
-	}
-	if s.api == nil && s.password == "" {
-		missing = append(missing, "SMTP_PASSWORD")
-	}
+	var missing []string
 	if s.from == "" {
 		missing = append(missing, "SMTP_FROM")
 	}
-	if s.api == nil && s.port <= 0 {
-		missing = append(missing, "SMTP_PORT")
-	}
-
-	if s.api != nil && strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET")) == "" {
+	if strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET")) == "" {
 		missing = append(missing, "SES_CONFIGURATION_SET")
 	}
 	if len(missing) > 0 {
@@ -125,25 +94,6 @@ func (s *SESClient) validateConfig() error {
 	return nil
 }
 
-// ValidateConfig lets the worker fail at startup instead of discovering a
-// missing SMTP setting only after a paid order has queued an email.
-func (s *SESClient) ValidateConfig() error {
-	if s == nil {
-		return fmt.Errorf("SMTP client is not configured")
-	}
-	return s.validateConfig()
-}
-
-func (s *SESClient) SendOrderTicketsEmail(
-	toEmail string,
-	customerName string,
-	orderID string,
-	tickets []TicketEmailItem,
-) error {
-	_, err := s.SendOrderTicketsEmailWithAttempt(toEmail, customerName, orderID, tickets, uuid.Nil)
-	return err
-}
-
 // SendOrderTicketsEmailWithAttempt tags an outbox attempt so SES feedback can
 // be correlated without exposing a customer address or signed QR in a tag.
 func (s *SESClient) SendOrderTicketsEmailWithAttempt(
@@ -153,10 +103,7 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	tickets []TicketEmailItem,
 	attemptID uuid.UUID,
 ) (string, error) {
-	if err := s.validateConfig(); err != nil {
-		return "", sendFailure(SendRetrySafe, "email_configuration_unavailable")
-	}
-	if attemptID != uuid.Nil && strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET")) == "" {
+	if err := s.ValidateConfig(); err != nil {
 		return "", sendFailure(SendRetrySafe, "email_configuration_unavailable")
 	}
 
@@ -186,12 +133,6 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	}
 	m.SetHeader("To", toEmail)
 	m.SetHeader("Subject", "Tus boletos están listos - osmi")
-	if configurationSet := strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET")); configurationSet != "" && s.api == nil {
-		m.SetHeader("X-SES-CONFIGURATION-SET", configurationSet)
-	}
-	if attemptID != uuid.Nil && s.api == nil {
-		m.SetHeader("X-SES-MESSAGE-TAGS", "osmi_attempt_id="+attemptID.String())
-	}
 
 	for i, ticket := range tickets {
 		if strings.TrimSpace(ticket.TicketCode) == "" {
@@ -262,47 +203,32 @@ func (s *SESClient) SendOrderTicketsEmailWithAttempt(
 	plain.WriteString("\nPresenta el código QR incluido en la versión HTML de este correo para acceder. Si no puedes verlo, contacta a soporte de OSMI con tu número de pedido.\n")
 	m.SetBody("text/plain", plain.String())
 	m.AddAlternative("text/html", body.String())
-	if s.api != nil {
-		var raw bytes.Buffer
-		if _, err := m.WriteTo(&raw); err != nil {
-			return "", sendFailure(SendDefinitive, "email_render_failed")
-		}
-		input := &sesv2.SendEmailInput{
-			FromEmailAddress:     aws.String(s.from),
-			Destination:          &types.Destination{ToAddresses: []string{toEmail}},
-			Content:              &types.EmailContent{Raw: &types.RawMessage{Data: raw.Bytes()}},
-			ConfigurationSetName: aws.String(strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET"))),
-		}
-		if s.replyTo != "" {
-			input.ReplyToAddresses = []string{s.replyTo}
-		}
-		if attemptID != uuid.Nil {
-			input.EmailTags = []types.MessageTag{{Name: aws.String("osmi_attempt_id"), Value: aws.String(attemptID.String())}}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		result, err := s.api.SendEmail(ctx, input)
-		if err != nil {
-			return "", classifySendFailure(err)
-		}
-		if result == nil || strings.TrimSpace(aws.ToString(result.MessageId)) == "" {
-			return "", sendFailure(SendAcceptanceUnknown, "ses_outcome_unknown")
-		}
-		return aws.ToString(result.MessageId), nil
+	var raw bytes.Buffer
+	if _, err := m.WriteTo(&raw); err != nil {
+		return "", sendFailure(SendDefinitive, "email_render_failed")
 	}
-
-	dialer := gomail.NewDialer(
-		s.host,
-		s.port,
-		s.username,
-		s.password,
-	)
-
-	if err := dialer.DialAndSend(m); err != nil {
-		return "", fmt.Errorf("failed to send ticket email: %w", err)
+	input := &sesv2.SendEmailInput{
+		FromEmailAddress:     aws.String(s.from),
+		Destination:          &types.Destination{ToAddresses: []string{toEmail}},
+		Content:              &types.EmailContent{Raw: &types.RawMessage{Data: raw.Bytes()}},
+		ConfigurationSetName: aws.String(strings.TrimSpace(os.Getenv("SES_CONFIGURATION_SET"))),
 	}
-
-	return "", nil
+	if s.replyTo != "" {
+		input.ReplyToAddresses = []string{s.replyTo}
+	}
+	if attemptID != uuid.Nil {
+		input.EmailTags = []types.MessageTag{{Name: aws.String("osmi_attempt_id"), Value: aws.String(attemptID.String())}}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	result, err := s.api.SendEmail(ctx, input)
+	if err != nil {
+		return "", classifySendFailure(err)
+	}
+	if result == nil || strings.TrimSpace(aws.ToString(result.MessageId)) == "" {
+		return "", sendFailure(SendAcceptanceUnknown, "ses_outcome_unknown")
+	}
+	return aws.ToString(result.MessageId), nil
 }
 
 const ticketEmailHTML = `

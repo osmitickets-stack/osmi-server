@@ -37,7 +37,7 @@ func (r *confirmationOrderRepository) GetItems(context.Context, int64) ([]*entit
 
 func TestOrderConfirmationRejectsChangedOrderOrPaymentIdentifier(t *testing.T) {
 	orders := &confirmationOrderRepository{}
-	s := NewPaymentService(&confirmationPaymentRepository{}, orders, nil, nil, nil, nil, "", nil)
+	s := NewPaymentService(&confirmationPaymentRepository{}, orders, nil, nil, nil, nil, "")
 	for _, pair := range [][2]string{{"order_other", "pi_own"}, {"order_own", "pi_other"}, {"", "pi_own"}, {"order_own", ""}} {
 		confirmation, err := s.GetOrderConfirmation(context.Background(), pair[0], pair[1])
 		if err == nil || confirmation != nil {
