@@ -42,8 +42,18 @@ func workerTestDB(t *testing.T) *pgxpool.Pool {
 	}
 	u, err := url.Parse(dsn)
 	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() != "55440" ||
-		u.Path != "/osmidb_test" || u.User.Username() != "osmi" {
+		u.User == nil || u.User.Username() != "osmi" {
 		t.Fatal("integration database is not the isolated test database")
+	}
+	database, markerName, schema := "osmidb_test", "osmi-checkin-isolated-v1", 18
+	if u.Path == "/osmidb_a56" {
+		if password, _ := u.User.Password(); password != "" {
+			t.Fatal("accumulated isolated database must use the local fixture")
+		}
+		database, markerName, schema = "osmidb_a56", "osmi-a56-isolated-v1", 32
+	}
+	if u.Path != "/"+database {
+		t.Fatal("integration database is not a supported isolated fixture")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -57,10 +67,10 @@ func workerTestDB(t *testing.T) *pgxpool.Pool {
 	var version int
 	err = pool.QueryRow(ctx, `
 		SELECT current_database(), current_user,
-		  EXISTS(SELECT 1 FROM public.osmi_checkin_test_guard WHERE marker='osmi-checkin-isolated-v1'),
+		  (SELECT count(*) = 1 AND COALESCE(bool_and(marker=$1), false) FROM public.osmi_checkin_test_guard),
 		  version, dirty FROM public.schema_migrations
-	`).Scan(&name, &user, &marker, &version, &dirty)
-	if err != nil || name != "osmidb_test" || user != "osmi" || !marker || version != 18 || dirty {
+	`, markerName).Scan(&name, &user, &marker, &version, &dirty)
+	if err != nil || name != database || user != "osmi" || !marker || version != schema || dirty {
 		t.Fatal("isolated database guard failed")
 	}
 	return pool
