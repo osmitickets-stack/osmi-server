@@ -780,6 +780,10 @@ func (s *PaymentService) CreatePaymentIntent(
 		return nil, fmt.Errorf("payment currency does not match order")
 	}
 
+	if err := requireActiveOrderOrganizers(ctx, tx, order.ID); err != nil {
+		return nil, err
+	}
+
 	// A retry for the same order reuses its active intent. Concurrent
 	// requests serialize on the order lock, so they cannot create two.
 	var activeID, activeStatus string
