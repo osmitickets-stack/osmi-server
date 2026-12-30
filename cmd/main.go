@@ -138,7 +138,6 @@ func main() {
 	)
 
 	// Servicio de pagos con Stripe
-	emailClient := email.NewSESClient()
 	stripeClient := payment.NewStripeClient(cfg.Stripe.SecretKey)
 	paymentService := services.NewPaymentService(
 		paymentRepo,
@@ -148,7 +147,6 @@ func main() {
 		eventRepo,
 		stripeClient,
 		cfg.Stripe.WebhookSecret,
-		emailClient,
 		ticketCredentialService,
 	)
 	paymentService.SetTicketEmailOutbox(email.NewTicketEmailOutbox(database.Pool))

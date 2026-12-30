@@ -55,7 +55,7 @@ func (s *SESClient) SendBuyerSupportChallenge(recipient, code string, attemptID 
 }
 
 func (s *SESClient) sendRefundSimple(recipient, subject, body string, attemptID uuid.UUID) (string, error) {
-	if s == nil || s.api == nil || s.validateConfig() != nil {
+	if s.ValidateConfig() != nil {
 		return "", sendFailure(SendDefinitive, "notice_sender_unavailable")
 	}
 	if strings.TrimSpace(recipient) == "" || strings.TrimSpace(subject) == "" || strings.TrimSpace(body) == "" || attemptID == uuid.Nil {

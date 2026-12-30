@@ -145,7 +145,6 @@ func TestProcessPaidOrderConcurrentIsIdempotent(t *testing.T) {
 		nil, // eventRepo: no se usa en ProcessPaidOrder
 		nil, // stripeClient: no se usa en ProcessPaidOrder
 		"",  // webhookSecret
-		nil, // emailClient: evitamos enviar email real
 		signer,
 	)
 

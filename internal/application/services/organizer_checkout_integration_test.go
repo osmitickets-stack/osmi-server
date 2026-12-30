@@ -71,7 +71,7 @@ func TestCheckoutStopsWhenPublishedEventOrganizerIsInactive(t *testing.T) {
 		Amount: 1000, Currency: stripe.CurrencyMXN, Status: stripe.PaymentIntentStatusRequiresPaymentMethod,
 	}}
 	payments := NewPaymentService(postgres.NewPaymentRepository(pool), orderRepo, ticketRepo, ticketTypes,
-		nil, provider, "", nil)
+		nil, provider, "")
 	request := func(ids ...string) *orderdto.CreateOrderRequest {
 		req := &orderdto.CreateOrderRequest{
 			CheckoutAttemptID: testCheckoutAttemptID(), CheckoutProof: testCheckoutProof(),

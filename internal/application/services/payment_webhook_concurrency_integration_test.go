@@ -56,7 +56,6 @@ func TestHandleWebhookConcurrentSameEventIsIdempotent(t *testing.T) {
 		nil,
 		nil,
 		webhookSecret,
-		nil,
 		signer,
 	)
 

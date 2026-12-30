@@ -189,7 +189,7 @@ func confirmDrainPayment(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 		t.Fatal(err)
 	}
 	service := services.NewPaymentService(postgres.NewPaymentRepository(pool), postgres.NewOrderRepository(pool),
-		postgres.NewTicketRepository(pool), postgres.NewTicketTypeRepository(pool), nil, nil, secret, nil, signer)
+		postgres.NewTicketRepository(pool), postgres.NewTicketTypeRepository(pool), nil, nil, secret, signer)
 	service.SetTicketEmailOutbox(email.NewTicketEmailOutbox(pool))
 	signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: secret})
 	for range 2 {
