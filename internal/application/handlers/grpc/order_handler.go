@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	orderdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/order"
@@ -40,16 +41,21 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	createReq := &orderdto.CreateOrderRequest{
-		CheckoutAttemptID:   req.GetCheckoutAttemptId(),
-		CheckoutProof:       req.GetCheckoutProof(),
-		CheckoutRecoveryKey: req.GetCheckoutRecoveryKey(),
-		CustomerID:          req.CustomerId,
-		CustomerEmail:       req.CustomerEmail,
-		CustomerName:        req.CustomerName,
-		Items:               items,
+		CheckoutPolicyVersion: req.GetCheckoutPolicyVersion(),
+		CheckoutTermsAccepted: req.GetCheckoutTermsAccepted(),
+		CheckoutAttemptID:     req.GetCheckoutAttemptId(),
+		CheckoutProof:         req.GetCheckoutProof(),
+		CheckoutRecoveryKey:   req.GetCheckoutRecoveryKey(),
+		CustomerID:            req.CustomerId,
+		CustomerEmail:         req.CustomerEmail,
+		CustomerName:          req.CustomerName,
+		Items:                 items,
 	}
 
 	order, tickets, err := h.orderService.CreateOrder(ctx, createReq)
+	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
+		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")
+	}
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, "order unavailable; check ticket availability and account details")
 	}

@@ -3,6 +3,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	osmi "github.com/osmitickets-stack/osmi-protobuf/gen/pb"
 	paymentdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/payment"
@@ -67,6 +68,9 @@ func (h *PaymentHandler) CreatePayment(ctx context.Context, req *osmi.CreatePaym
 	}
 
 	resp, err := h.paymentService.CreatePayment(ctx, createReq)
+	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
+		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")
+	}
 	if err != nil {
 		return nil, status.Error(codes.Internal, "payment creation failed")
 	}
@@ -141,6 +145,9 @@ func (h *PaymentHandler) CreatePaymentIntent(
 		ctx,
 		createReq,
 	)
+	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
+		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")
+	}
 	if err != nil {
 		return nil, status.Error(
 			codes.Internal,

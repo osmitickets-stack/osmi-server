@@ -149,6 +149,10 @@ func main() {
 		cfg.Stripe.WebhookSecret,
 		ticketCredentialService,
 	)
+	if os.Getenv("OSMI_REQUIRE_CHECKOUT_ACCEPTANCE") == "true" {
+		orderService.RequireCheckoutAcceptance()
+		paymentService.RequireCheckoutAcceptance()
+	}
 	paymentService.SetTicketEmailOutbox(email.NewTicketEmailOutbox(database.Pool))
 
 	// ================================================
