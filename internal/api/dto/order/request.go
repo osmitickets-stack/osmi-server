@@ -2,20 +2,22 @@
 package order
 
 type CreateOrderRequest struct {
-	CheckoutAttemptID   string                   `json:"checkout_attempt_id"`
-	CheckoutProof       string                   `json:"checkout_proof"`
-	CheckoutRecoveryKey string                   `json:"checkout_recovery_key,omitempty"`
-	CustomerID          string                   `json:"customer_id,omitempty" validate:"omitempty,uuid4"`
-	CustomerEmail       string                   `json:"customer_email" validate:"required,email"`
-	CustomerName        string                   `json:"customer_name,omitempty" validate:"omitempty,max=255"`
-	CustomerPhone       string                   `json:"customer_phone,omitempty" validate:"omitempty,phone"`
-	Items               []CreateOrderItemRequest `json:"items" validate:"required,min=1,dive"`
-	PromotionCode       string                   `json:"promotion_code,omitempty"`
-	Currency            string                   `json:"currency" validate:"required,oneof=MXN USD EUR"`
-	IsReservation       bool                     `json:"is_reservation,omitempty"`
-	ReservationDuration int                      `json:"reservation_duration,omitempty" validate:"omitempty,min=1,max=1440"`
-	InvoiceRequired     bool                     `json:"invoice_required,omitempty"`
-	Notes               string                   `json:"notes,omitempty"`
+	CheckoutPolicyVersion string                   `json:"checkout_policy_version,omitempty"`
+	CheckoutTermsAccepted bool                     `json:"checkout_terms_accepted,omitempty"`
+	CheckoutAttemptID     string                   `json:"checkout_attempt_id"`
+	CheckoutProof         string                   `json:"checkout_proof"`
+	CheckoutRecoveryKey   string                   `json:"checkout_recovery_key,omitempty"`
+	CustomerID            string                   `json:"customer_id,omitempty" validate:"omitempty,uuid4"`
+	CustomerEmail         string                   `json:"customer_email" validate:"required,email"`
+	CustomerName          string                   `json:"customer_name,omitempty" validate:"omitempty,max=255"`
+	CustomerPhone         string                   `json:"customer_phone,omitempty" validate:"omitempty,phone"`
+	Items                 []CreateOrderItemRequest `json:"items" validate:"required,min=1,dive"`
+	PromotionCode         string                   `json:"promotion_code,omitempty"`
+	Currency              string                   `json:"currency" validate:"required,oneof=MXN USD EUR"`
+	IsReservation         bool                     `json:"is_reservation,omitempty"`
+	ReservationDuration   int                      `json:"reservation_duration,omitempty" validate:"omitempty,min=1,max=1440"`
+	InvoiceRequired       bool                     `json:"invoice_required,omitempty"`
+	Notes                 string                   `json:"notes,omitempty"`
 }
 
 type CreateOrderItemRequest struct {

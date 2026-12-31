@@ -22,11 +22,12 @@ import (
 )
 
 type OrderService struct {
-	orderRepo        repository.OrderRepository
-	customerRepo     repository.CustomerRepository
-	ticketTypeRepo   repository.TicketTypeRepository
-	ticketRepo       repository.TicketRepository
-	ticketCredential *security.TicketCredentialService
+	checkoutAcceptanceRequired bool
+	orderRepo                  repository.OrderRepository
+	customerRepo               repository.CustomerRepository
+	ticketTypeRepo             repository.TicketTypeRepository
+	ticketRepo                 repository.TicketRepository
+	ticketCredential           *security.TicketCredentialService
 }
 
 func NewOrderService(
@@ -44,6 +45,8 @@ func NewOrderService(
 		ticketCredential: ticketCredential,
 	}
 }
+
+func (s *OrderService) RequireCheckoutAcceptance() { s.checkoutAcceptanceRequired = true }
 
 // CreateOrder crea una orden con los items seleccionados.
 func (s *OrderService) CreateOrder(
@@ -63,6 +66,11 @@ func (s *OrderService) CreateOrder(
 	proofBytes, proofErr := base64.RawURLEncoding.DecodeString(req.CheckoutProof)
 	if err != nil || attemptID.Version() != 4 || proofErr != nil || len(proofBytes) != 32 || len(req.CheckoutProof) != 43 {
 		return nil, nil, fmt.Errorf("valid checkout attempt and proof are required")
+	}
+	version := req.CheckoutPolicyVersion
+	needsAcceptance := s.checkoutAcceptanceRequired || version != "" || req.CheckoutTermsAccepted
+	if needsAcceptance && (!req.CheckoutTermsAccepted || !checkoutPolicyVersion.MatchString(version)) {
+		return nil, nil, ErrCheckoutAcceptanceRequired
 	}
 	attemptKey := attemptID.String()
 	var recoveryHash string
@@ -161,6 +169,11 @@ func (s *OrderService) CreateOrder(
 			existing.PaymentStatus != "pending" {
 			return nil, nil, fmt.Errorf("checkout attempt is unavailable")
 		}
+		if needsAcceptance {
+			if err := requireSavedCheckoutAcceptance(ctx, tx, existing.ID, version); err != nil {
+				return nil, nil, err
+			}
+		}
 		var expectedTickets, totalTickets, liveTickets int
 		if err := tx.QueryRow(ctx, `SELECT
 			(SELECT COALESCE(sum(quantity),0) FROM billing.order_items WHERE order_id=$1),
@@ -200,6 +213,11 @@ func (s *OrderService) CreateOrder(
 			return nil, nil, fmt.Errorf("commit checkout replay: %w", err)
 		}
 		return &existing, existingTickets, nil
+	}
+	if needsAcceptance {
+		if err := requirePublishedCheckoutPolicy(ctx, tx, version); err != nil {
+			return nil, nil, err
+		}
 	}
 	for i, item := range items {
 		if i > 0 && item.TicketTypeID == items[i-1].TicketTypeID {
@@ -366,6 +384,16 @@ func (s *OrderService) CreateOrder(
 		)
 	}
 
+	if needsAcceptance {
+		buyerKind := "guest"
+		if customerID != nil {
+			buyerKind = "account"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.checkout_acceptances (order_id,policy_version,buyer_kind)
+			VALUES ($1,$2,$3)`, order.ID, version, buyerKind); err != nil {
+			return nil, nil, fmt.Errorf("record checkout acceptance: %w", err)
+		}
+	}
 	for _, orderItem := range orderItems {
 		orderItem.OrderID = order.ID
 

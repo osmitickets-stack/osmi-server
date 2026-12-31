@@ -23,6 +23,7 @@ import (
 )
 
 type PaymentService struct {
+	checkoutAcceptanceRequired  bool
 	paymentRepo                 repository.PaymentRepository
 	orderRepo                   repository.OrderRepository
 	ticketRepo                  repository.TicketRepository
@@ -744,6 +745,8 @@ func (s *PaymentService) ProcessPaidOrder(
 	return nil
 }
 
+func (s *PaymentService) RequireCheckoutAcceptance() { s.checkoutAcceptanceRequired = true }
+
 func (s *PaymentService) CreatePaymentIntent(
 	ctx context.Context,
 	req *paymentdto.CreatePaymentIntentRequest,
@@ -768,6 +771,11 @@ func (s *PaymentService) CreatePaymentIntent(
 	}
 	if order.Status != "pending" || order.PaymentStatus == "paid" {
 		return nil, fmt.Errorf("order is not payable")
+	}
+	if s.checkoutAcceptanceRequired {
+		if err := requireSavedCheckoutAcceptance(ctx, tx, order.ID, ""); err != nil {
+			return nil, err
+		}
 	}
 	currency := req.Currency
 	if currency == "" {
