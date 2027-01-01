@@ -53,6 +53,14 @@ func (h *OrderHandler) CreateOrder(ctx context.Context, req *osmi.CreateOrderReq
 	}
 
 	order, tickets, err := h.orderService.CreateOrder(ctx, createReq)
+	switch {
+	case errors.Is(err, services.ErrCheckoutPilotClosed):
+		return nil, status.Error(codes.Unavailable, "checkout temporarily unavailable")
+	case errors.Is(err, services.ErrCheckoutPilotDenied):
+		return nil, status.Error(codes.PermissionDenied, "checkout admission unavailable")
+	case errors.Is(err, services.ErrCheckoutPilotScope):
+		return nil, status.Error(codes.FailedPrecondition, "order is outside the authorized checkout scope")
+	}
 	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
 		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")
 	}

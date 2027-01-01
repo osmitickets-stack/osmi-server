@@ -149,6 +149,12 @@ func main() {
 		cfg.Stripe.WebhookSecret,
 		ticketCredentialService,
 	)
+	pilot, pilotErr := services.LoadCheckoutPilot(os.Getenv("OSMI_CHECKOUT_PILOT_MODE"), os.Getenv("OSMI_CHECKOUT_PILOT_FILE"))
+	if pilotErr != nil {
+		log.Print("checkout pilot policy unavailable; checkout is closed")
+	}
+	orderService.SetCheckoutPilot(pilot)
+	paymentService.SetCheckoutPilot(pilot)
 	if os.Getenv("OSMI_REQUIRE_CHECKOUT_ACCEPTANCE") == "true" {
 		orderService.RequireCheckoutAcceptance()
 		paymentService.RequireCheckoutAcceptance()

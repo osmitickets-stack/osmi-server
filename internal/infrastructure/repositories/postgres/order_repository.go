@@ -473,7 +473,7 @@ func (r *OrderRepository) FindByPublicIDForUpdate(ctx context.Context, tx pgx.Tx
 	query := `
         SELECT id, public_uuid, customer_id, customer_email, customer_name,
             status, payment_status, total_amount, currency,
-            payment_method, created_at, updated_at
+            payment_method, created_at, updated_at, metadata
         FROM billing.orders
         WHERE public_uuid = $1
         FOR UPDATE
@@ -486,7 +486,7 @@ func (r *OrderRepository) FindByPublicIDForUpdate(ctx context.Context, tx pgx.Tx
 		&order.ID, &order.PublicID, &order.CustomerID,
 		&customerEmail, &customerName,
 		&order.Status, &order.PaymentStatus, &order.TotalAmount, &order.Currency,
-		&order.PaymentMethod, &order.CreatedAt, &order.UpdatedAt,
+		&order.PaymentMethod, &order.CreatedAt, &order.UpdatedAt, &order.Metadata,
 	)
 
 	if customerEmail != nil {
