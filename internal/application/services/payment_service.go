@@ -24,6 +24,7 @@ import (
 
 type PaymentService struct {
 	checkoutAcceptanceRequired  bool
+	checkoutPilot               *CheckoutPilot
 	paymentRepo                 repository.PaymentRepository
 	orderRepo                   repository.OrderRepository
 	ticketRepo                  repository.TicketRepository
@@ -754,6 +755,9 @@ func (s *PaymentService) CreatePaymentIntent(
 	if req == nil || req.OrderID == "" {
 		return nil, fmt.Errorf("order_id is required")
 	}
+	if err := s.checkoutPilot.available(time.Now()); err != nil {
+		return nil, err
+	}
 	if s.stripeClient == nil {
 		return nil, fmt.Errorf("Stripe client is not configured")
 	}
@@ -772,7 +776,14 @@ func (s *PaymentService) CreatePaymentIntent(
 	if order.Status != "pending" || order.PaymentStatus == "paid" {
 		return nil, fmt.Errorf("order is not payable")
 	}
-	if s.checkoutAcceptanceRequired {
+	slot, err := s.checkoutPilot.admit(ctx, order.CustomerEmail)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkoutPilot.verifyStoredScope(ctx, tx, order.ID, order.Metadata[checkoutPilotSlot], slot); err != nil {
+		return nil, err
+	}
+	if s.checkoutPilot != nil || s.checkoutAcceptanceRequired {
 		if err := requireSavedCheckoutAcceptance(ctx, tx, order.ID, ""); err != nil {
 			return nil, err
 		}
@@ -804,6 +815,9 @@ func (s *PaymentService) CreatePaymentIntent(
 	if activeID != "" {
 		if activeStatus == "completed" {
 			return nil, fmt.Errorf("order payment is already completed")
+		}
+		if err := s.checkoutPilot.available(time.Now()); err != nil {
+			return nil, err
 		}
 		pi, err := s.stripeClient.GetPaymentIntent(activeID)
 		if err != nil {
@@ -866,6 +880,9 @@ func (s *PaymentService) CreatePaymentIntent(
 	}
 	if amountMinor <= 0 {
 		return nil, fmt.Errorf("persisted payment amount is invalid")
+	}
+	if err := s.checkoutPilot.available(time.Now()); err != nil {
+		return nil, err
 	}
 	pi, err := s.stripeClient.CreatePaymentIntent(amountMinor, currency, order.PublicID, attempt)
 	if err != nil {
