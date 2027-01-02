@@ -1340,7 +1340,7 @@ func (r *TicketTypeRepository) ReserveTicketWithLock(ctx context.Context, tx pgx
 		SELECT (tt.total_quantity - tt.sold_quantity - tt.reserved_quantity),
 		       tt.min_per_order, tt.max_per_order, tt.is_active, tt.is_hidden,
 		       tt.sale_starts_at, tt.sale_ends_at, e.status, e.visibility,
-		       COALESCE(o.is_active, false)
+		       COALESCE(o.is_active AND o.approval_status = 'approved' AND o.is_verified AND o.verification_status = 'verified' AND o.user_id IS NOT NULL, false)
 		FROM ticketing.ticket_types tt
 		JOIN ticketing.events e ON e.id = tt.event_id
 		JOIN ticketing.organizers o ON o.id = e.organizer_id

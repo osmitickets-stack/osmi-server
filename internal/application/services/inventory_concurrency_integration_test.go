@@ -59,7 +59,13 @@ func concurrencyTicketType(t *testing.T, pool *pgxpool.Pool, total int) int64 {
 	ctx := context.Background()
 	suffix := time.Now().UnixNano()
 	var organizerID, eventID, typeID int64
-	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.organizers(name,slug,contact_email) VALUES ('Concurrency Organizer',$1,'integration@example.invalid') RETURNING id`, fmt.Sprintf("race-org-%d", suffix)).Scan(&organizerID); err != nil {
+	ownerEmail := fmt.Sprintf("organizer-race-%d@example.invalid", suffix)
+	if err := pool.QueryRow(ctx, `WITH owner AS (
+		INSERT INTO auth.users(email,password_hash,full_name,is_active,email_verified)
+		VALUES ($2,'fixture-disabled','Concurrency owner',true,true) RETURNING id
+	)
+	INSERT INTO ticketing.organizers(name,slug,contact_email,user_id,is_active,approval_status,is_verified,verification_status)
+	SELECT 'Concurrency Organizer',$1,$2,id,true,'approved',true,'verified' FROM owner RETURNING id`, fmt.Sprintf("race-org-%d", suffix), ownerEmail).Scan(&organizerID); err != nil {
 		t.Fatal(err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO ticketing.events(organizer_id,slug,name,starts_at,ends_at,status,visibility) VALUES ($1,$2,'Concurrency Event',NOW()+INTERVAL '1 day',NOW()+INTERVAL '1 day 2 hours','published','public') RETURNING id`, organizerID, fmt.Sprintf("race-event-%d", suffix)).Scan(&eventID); err != nil {
@@ -77,6 +83,7 @@ func concurrencyTicketType(t *testing.T, pool *pgxpool.Pool, total int) int64 {
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.ticket_types WHERE id=$1`, typeID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.events WHERE id=$1`, eventID)
 		_, _ = pool.Exec(cleanup, `DELETE FROM ticketing.organizers WHERE id=$1`, organizerID)
+		_, _ = pool.Exec(cleanup, `DELETE FROM auth.users WHERE email=$1`, ownerEmail)
 	})
 	return typeID
 }

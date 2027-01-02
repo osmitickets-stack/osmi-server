@@ -3,14 +3,26 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	commondto "github.com/osmitickets-stack/osmi-server/internal/api/dto/common"
 	organizerdto "github.com/osmitickets-stack/osmi-server/internal/api/dto/organizer"
 	"github.com/osmitickets-stack/osmi-server/internal/domain/entities"
 )
 
+var (
+	ErrOrganizerApplicantUnavailable  = errors.New("a verified active organizer applicant is required")
+	ErrOrganizerApplicationExists     = errors.New("organizer application already exists")
+	ErrOrganizerApplicationNotPending = errors.New("organizer application is not pending")
+)
+
 // OrganizerRepository define operaciones para organizadores
 type OrganizerRepository interface {
+	CreateApplication(ctx context.Context, organizer *entities.Organizer) error
+	FindLatestApplication(ctx context.Context, userID int64) (*entities.Organizer, error)
+	ListPendingApplications(ctx context.Context) ([]*entities.Organizer, error)
+	ReviewApplication(ctx context.Context, publicID string, reviewerID int64, approved bool) (*entities.Organizer, error)
+
 	// CRUD básico
 	Create(ctx context.Context, organizer *entities.Organizer) error
 	FindByID(ctx context.Context, id int64) (*entities.Organizer, error)

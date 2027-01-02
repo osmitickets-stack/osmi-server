@@ -68,6 +68,9 @@ func (h *PaymentHandler) CreatePayment(ctx context.Context, req *osmi.CreatePaym
 	}
 
 	resp, err := h.paymentService.CreatePayment(ctx, createReq)
+	if errors.Is(err, services.ErrCheckoutOrganizerUnavailable) {
+		return nil, status.Error(codes.FailedPrecondition, "organizer is unavailable for checkout")
+	}
 	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
 		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")
 	}
@@ -152,6 +155,9 @@ func (h *PaymentHandler) CreatePaymentIntent(
 		return nil, status.Error(codes.PermissionDenied, "checkout admission unavailable")
 	case errors.Is(err, services.ErrCheckoutPilotScope):
 		return nil, status.Error(codes.FailedPrecondition, "order is outside the authorized checkout scope")
+	}
+	if errors.Is(err, services.ErrCheckoutOrganizerUnavailable) {
+		return nil, status.Error(codes.FailedPrecondition, "organizer is unavailable for checkout")
 	}
 	if errors.Is(err, services.ErrCheckoutAcceptanceRequired) {
 		return nil, status.Error(codes.FailedPrecondition, "checkout terms acceptance is required")

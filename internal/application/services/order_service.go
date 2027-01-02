@@ -201,7 +201,7 @@ func (s *OrderService) CreateOrder(
 		if expectedTickets == 0 || totalTickets != expectedTickets || liveTickets != expectedTickets {
 			return nil, nil, fmt.Errorf("checkout reservation is unavailable")
 		}
-		if err := requireActiveOrderOrganizers(ctx, tx, existing.ID); err != nil {
+		if err := requireEligibleOrderOrganizers(ctx, tx, existing.ID); err != nil {
 			return nil, nil, err
 		}
 		rows, err := tx.Query(ctx, `SELECT public_uuid::text,status,final_price

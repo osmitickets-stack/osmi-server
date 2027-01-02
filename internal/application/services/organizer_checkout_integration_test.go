@@ -103,13 +103,13 @@ func TestCheckoutStopsWhenPublishedEventOrganizerIsInactive(t *testing.T) {
 	if order, tickets, err := orders.CreateOrder(ctx, request(publicTypeID)); err == nil || order != nil || len(tickets) != 0 {
 		t.Fatalf("new checkout for published event with inactive organizer was not blocked: %v", err)
 	}
-	if order, tickets, err := orders.CreateOrder(ctx, firstRequest); !errors.Is(err, errCheckoutOrganizerUnavailable) || order != nil || len(tickets) != 0 {
+	if order, tickets, err := orders.CreateOrder(ctx, firstRequest); !errors.Is(err, ErrCheckoutOrganizerUnavailable) || order != nil || len(tickets) != 0 {
 		t.Fatalf("checkout replay was not blocked: %v", err)
 	}
-	if got, err := payments.CreatePaymentIntent(ctx, firstIntent); !errors.Is(err, errCheckoutOrganizerUnavailable) || got != nil {
+	if got, err := payments.CreatePaymentIntent(ctx, firstIntent); !errors.Is(err, ErrCheckoutOrganizerUnavailable) || got != nil {
 		t.Fatalf("previous payment intent was returned after deactivation: %v", err)
 	}
-	if got, err := payments.CreatePaymentIntent(ctx, &paymentdto.CreatePaymentIntentRequest{OrderID: mixed.PublicID, Currency: "MXN"}); !errors.Is(err, errCheckoutOrganizerUnavailable) || got != nil {
+	if got, err := payments.CreatePaymentIntent(ctx, &paymentdto.CreatePaymentIntentRequest{OrderID: mixed.PublicID, Currency: "MXN"}); !errors.Is(err, ErrCheckoutOrganizerUnavailable) || got != nil {
 		t.Fatalf("payment for a mixed order with an inactive organizer was not blocked: %v", err)
 	}
 	if provider.creates != 1 || provider.reads != 0 {

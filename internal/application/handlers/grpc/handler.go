@@ -13,6 +13,8 @@ import (
 // Handler unificado que implementa la interfaz completa de OsmiServiceServer
 type Handler struct {
 	osmi.UnimplementedOsmiServiceServer
+	organizerService  *services.OrganizerService
+	organizerAccess   *services.BuyerAuthorizationService
 	customerHandler   *CustomerHandler
 	ticketHandler     *TicketHandler
 	userHandler       *UserHandler

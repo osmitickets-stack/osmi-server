@@ -796,7 +796,7 @@ func (s *PaymentService) CreatePaymentIntent(
 		return nil, fmt.Errorf("payment currency does not match order")
 	}
 
-	if err := requireActiveOrderOrganizers(ctx, tx, order.ID); err != nil {
+	if err := requireEligibleOrderOrganizers(ctx, tx, order.ID); err != nil {
 		return nil, err
 	}
 

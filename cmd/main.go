@@ -199,6 +199,7 @@ func main() {
 		paymentHandler,
 		webhookHandler,
 	)
+	handler.SetOrganizerApplications(services.NewOrganizerService(organizerRepo), buyerAuthorization)
 	if os.Getenv("OSMI_GUEST_PURCHASE_RECOVERY_ENABLED") == "true" {
 		guestRecovery := services.NewGuestPurchaseRecovery(database.Pool)
 		if os.Getenv("OSMI_BUYER_SUPPORT_ENABLED") == "true" {
