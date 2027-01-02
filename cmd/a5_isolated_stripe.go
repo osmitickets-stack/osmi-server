@@ -17,9 +17,11 @@ import (
 // loopback database even when the test tag is selected accidentally.
 func init() {
 	database, err := url.Parse(os.Getenv("DATABASE_URL"))
+	organizerLab := err == nil && database != nil && database.Port() == "55446" && database.Path == "/osmidb_a56" &&
+		database.User != nil && database.User.Username() == "osmi_server_app"
 	if err != nil || database.Scheme != "postgres" || database.Hostname() != "127.0.0.1" ||
-		database.Port() != "55440" || (database.Path != "/osmidb_test" && database.Path != "/osmidb_a54" && database.Path != "/osmidb_a56") ||
-		database.User == nil || database.User.Username() != "osmi" || database.RawQuery != "sslmode=disable" {
+		(!organizerLab && database.Port() != "55440") || (database.Path != "/osmidb_test" && database.Path != "/osmidb_a54" && database.Path != "/osmidb_a56") ||
+		database.User == nil || (!organizerLab && database.User.Username() != "osmi") || database.RawQuery != "sslmode=disable" {
 		panic("A5 isolated Stripe build requires the guarded local database")
 	}
 	if _, hasPassword := database.User.Password(); hasPassword {
@@ -35,6 +37,9 @@ func init() {
 			"/osmidb_a56":  {32, "osmi-a56-isolated-v1"},
 		}[database.Path]
 		version, expected := schema.version, schema.marker
+		if organizerLab {
+			version, expected = 33, "osmi-a5-organizer-lab-v1"
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		conn, err := pgx.Connect(ctx, database.String())

@@ -89,8 +89,8 @@ func (r *EventRepository) Create(ctx context.Context, event *entities.Event) err
 			view_count, favorite_count, share_count,
 			meta_title, meta_description, settings,
 			published_at, created_at, updated_at
-		) VALUES (
-			gen_random_uuid(), $1, $2, $3,
+		 )
+		SELECT gen_random_uuid(), $1, $2, $3,
 			$4, $5, $6, $7, $8,
 			$9, $10, $11,
 			$12, $13, $14, $15, $16,
@@ -102,7 +102,10 @@ func (r *EventRepository) Create(ctx context.Context, event *entities.Event) err
 			0, 0, 0,
 			$35, $36, $37,
 			$38, NOW(), NOW()
-		)
+		FROM ticketing.organizers o
+		WHERE o.id = $1 AND o.user_id IS NOT NULL AND o.is_active
+			AND o.approval_status = 'approved' AND o.is_verified AND o.verification_status = 'verified'
+		FOR SHARE OF o
 		RETURNING id, public_uuid, created_at, updated_at
 	`
 
@@ -483,7 +486,12 @@ func (r *EventRepository) Update(ctx context.Context, event *entities.Event) err
 			tags = $22, 
 			settings = $23,
 			updated_at = NOW()
-		WHERE id = $24
+		WHERE id = $24 AND EXISTS (
+			SELECT 1 FROM ticketing.organizers o WHERE o.id = events.organizer_id
+				AND o.user_id IS NOT NULL AND o.is_active AND o.approval_status = 'approved'
+				AND o.is_verified AND o.verification_status = 'verified'
+			FOR SHARE OF o
+		)
 		RETURNING updated_at
 	`
 

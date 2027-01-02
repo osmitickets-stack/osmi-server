@@ -66,6 +66,16 @@ func (r *OrganizerRepository) Create(
 	ctx context.Context,
 	organizer *entities.Organizer,
 ) error {
+	return r.createOrganizer(ctx, r.db, organizer)
+}
+
+func (r *OrganizerRepository) createOrganizer(
+	ctx context.Context,
+	db interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	},
+	organizer *entities.Organizer,
+) error {
 	socialLinksJSON, err := json.Marshal(
 		organizer.SocialLinks,
 	)
@@ -128,7 +138,7 @@ func (r *OrganizerRepository) Create(
 			updated_at
 	`
 
-	err = r.db.QueryRow(
+	err = db.QueryRow(
 		ctx,
 		query,
 		organizer.Name,

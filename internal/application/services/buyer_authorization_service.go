@@ -98,9 +98,6 @@ func (s *BuyerAuthorizationService) RequireOrganizer(ctx context.Context, organi
 	if err != nil {
 		return err
 	}
-	if user.IsSuperuser {
-		return nil
-	}
 	if s.organizers == nil || organizerPublicID == "" {
 		return ErrBuyerAccessDenied
 	}
@@ -108,7 +105,7 @@ func (s *BuyerAuthorizationService) RequireOrganizer(ctx context.Context, organi
 	if err != nil {
 		return fmt.Errorf("load organizer: %w", err)
 	}
-	if organizer == nil || organizer.UserID == nil || *organizer.UserID != user.ID || !organizer.CanCreateEvents() {
+	if organizer == nil || organizer.UserID == nil || !organizer.CanCreateEvents() || (!user.IsSuperuser && *organizer.UserID != user.ID) {
 		return ErrBuyerAccessDenied
 	}
 	return nil
@@ -143,9 +140,6 @@ func (s *BuyerAuthorizationService) RequireEventManager(ctx context.Context, eve
 	if err != nil {
 		return err
 	}
-	if user.IsSuperuser {
-		return nil
-	}
 	if s.events == nil || s.organizers == nil || eventPublicID == "" {
 		return ErrBuyerAccessDenied
 	}
@@ -160,7 +154,7 @@ func (s *BuyerAuthorizationService) RequireEventManager(ctx context.Context, eve
 	if err != nil {
 		return fmt.Errorf("load event organizer: %w", err)
 	}
-	if organizer == nil || organizer.UserID == nil || *organizer.UserID != user.ID || !organizer.CanCreateEvents() {
+	if organizer == nil || organizer.UserID == nil || !organizer.CanCreateEvents() || (!user.IsSuperuser && *organizer.UserID != user.ID) {
 		return ErrBuyerAccessDenied
 	}
 	return nil
@@ -187,7 +181,7 @@ func (s *BuyerAuthorizationService) RequirePublicEventOrManager(ctx context.Cont
 		return nil
 	}
 	// Failed checks on nonpublic records must not disclose their existence.
-	if s.RequireEventManager(ctx, eventPublicID) != nil {
+	if s.RequireEventManager(ctx, eventPublicID) != nil && s.RequireSuperuser(ctx) != nil {
 		return ErrBuyerAccessDenied
 	}
 	return nil

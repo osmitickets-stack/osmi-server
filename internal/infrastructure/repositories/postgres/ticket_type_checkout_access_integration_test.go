@@ -21,8 +21,12 @@ func TestPublicCheckoutOnlyReservesSellableTickets(t *testing.T) {
 	defer tx.Rollback(ctx)
 	key := uuid.NewString()
 	var orgID, eventID, ticketTypeID int64
-	if err := tx.QueryRow(ctx, `INSERT INTO ticketing.organizers(name,slug,contact_email)
-		VALUES ('A5 isolated organizer',$1,$2) RETURNING id`, "a5-"+key, "a5-"+key+"@example.invalid").Scan(&orgID); err != nil {
+	if err := tx.QueryRow(ctx, `WITH owner AS (
+		INSERT INTO auth.users(email,password_hash,full_name,is_active,email_verified)
+		VALUES ($2,'fixture-disabled','A5 isolated owner',true,true) RETURNING id
+	)
+	INSERT INTO ticketing.organizers(name,slug,contact_email,user_id,is_active,approval_status,is_verified,verification_status)
+	SELECT 'A5 isolated organizer',$1,$2,id,true,'approved',true,'verified' FROM owner RETURNING id`, "a5-"+key, "a5-"+key+"@example.invalid").Scan(&orgID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO ticketing.events(organizer_id,slug,name,starts_at,ends_at,status,visibility)
